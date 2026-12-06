@@ -19,11 +19,15 @@ Bluetooth. Built Dec 6, 2026.
 - Source of truth: this `android/` folder in the 399 Tree Lot App folder.
 - A copy is pushed to the private GitHub repo **mattar12/399-register**. Every push builds the
   APK on GitHub's servers (Actions tab), and attaches it to a Release named `v1.0.<build>`.
-- The signing key is `register.jks` in `399 Tree Lot App - not deployed/android-signing/`,
-  with its passwords in `passwords.txt` there. The same key is in the repo's secrets
-  (`REGISTER_KEYSTORE_B64`, `REGISTER_KEYSTORE_PASSWORD`, `REGISTER_KEY_ALIAS`,
-  `REGISTER_KEY_PASSWORD`). **Keep it**: an APK signed with a different key won't install
-  over the old one (you'd have to uninstall first, which logs the register out).
+- Signing: a fixed release key, `register.jks`, is in `399 Tree Lot App - not deployed/android-signing/`
+  with its passwords in `passwords.txt`. GitHub builds use it once these four repo secrets are
+  set (GitHub > 399-register > Settings > Secrets and variables > Actions):
+  `REGISTER_KEYSTORE_B64` (the .jks file in base64: in PowerShell,
+  `[Convert]::ToBase64String([IO.File]::ReadAllBytes("register.jks"))`), `REGISTER_KEYSTORE_PASSWORD`,
+  `REGISTER_KEY_PASSWORD` (both the password in passwords.txt) and `REGISTER_KEY_ALIAS` (`register`).
+  Without them a build is signed with a throwaway key, and each new APK needs the old app
+  uninstalled first (which logs the register out). **Keep the key**: once the tablet has an APK
+  signed with it, only APKs signed with it install over it.
 
 ## Installing on the tablet
 
