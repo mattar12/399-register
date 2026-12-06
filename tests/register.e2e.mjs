@@ -36,11 +36,18 @@ after(async () => { await browser?.close(); await app?.close(); });
 // charge the test approves or declines. window.__app holds what it was asked.
 const BRIDGE = ({ keySet }) => {
   const send = (e) => setTimeout(() => window.__regEvent(JSON.stringify(e)), 30);
-  const st = JSON.parse(localStorage.getItem("fake.app") || "null") || { keySet, mode: keySet ? "test" : "", pinSet: keySet, pin: keySet ? "2468" : "" };
+  const st = JSON.parse(localStorage.getItem("fake.app") || "null") || { keySet, mode: keySet ? "test" : "", pinSet: keySet, pin: keySet ? "2468" : "", sandbox: false, testKeySet: false };
   const save = () => localStorage.setItem("fake.app", JSON.stringify(st));
   window.__app = { calls: [] };
   window.RegisterApp = {
-    status: () => JSON.stringify({ keySet: st.keySet, mode: st.mode, pinSet: st.pinSet }),
+    // Sandbox (StripeApi.kt): the test key is the one in use while it's on.
+    status: () => JSON.stringify({ ...(st.sandbox ? { keySet: st.testKeySet, mode: st.testKeySet ? "test" : "", pinSet: st.pinSet, sandbox: true, testKeySet: st.testKeySet, mainMode: st.mode }
+      : { keySet: st.keySet, mode: st.mode, pinSet: st.pinSet, sandbox: false, testKeySet: st.testKeySet, mainMode: st.mode }), appPinSet: !!st.appPin }),
+    // The app lock (StripeApi.kt saveAppPin / checkAppPin).
+    checkAppPin: (p) => !st.appPin || p === st.appPin,
+    saveAppPin: (sp, p) => { if (st.pinSet && sp !== st.pin) return JSON.stringify({ ok: false, error: "Wrong settings PIN." }); if (p && !/^\d{4}$/.test(p)) return JSON.stringify({ ok: false, error: "The app PIN is 4 digits." }); st.appPin = p || ""; save(); return JSON.stringify({ ok: true, message: p ? "App PIN saved." : "App PIN off." }); },
+    setSandbox: (pin, on) => { if (st.pinSet && pin !== st.pin) return JSON.stringify({ ok: false, error: "Wrong settings PIN." }); st.sandbox = !!on; save(); window.__app.calls.push(["setSandbox", !!on]); send({ type: "reader", status: "disconnected", message: "Connect again" }); return JSON.stringify({ ok: true }); },
+    saveTestKey: (pin, key) => { if (!/_test_/.test(key)) return JSON.stringify({ ok: false, error: "The sandbox only takes a test key (rk_test_ or sk_test_), so no real card can be charged." }); st.testKeySet = true; save(); return JSON.stringify({ ok: true }); },
     info: () => JSON.stringify({ version: "1.0.test" }),
     checkPin: (p) => !st.pinSet || p === st.pin,
     saveSettings: (old, key, pin) => {
@@ -431,4 +438,141 @@ test("399 Trees: a scout saved as cashier by an older version is dropped", async
   assert.match(await page.locator("#reg-cashier").textContent(), /Pick cashier/);
   assert.deepEqual(errors, []);
   await ctx.close();
+});
+
+// ---------- Dec 6, 2026: sandbox for next season's work ----------
+test("399 Trees: sandbox (behind the PIN) keeps sales and VIPs on the tablet; nothing reaches the site; off again records as before", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await page.waitForSelector(".reg-item");
+  const before = (await leaderSales()).sales.length;
+  // Settings > Turn sandbox on (PIN 2468). A live key is refused for the sandbox.
+  const settings = async () => {
+    await page.locator(".reg-icon[aria-label='Menu']").click();
+    await page.locator(".reg-mrow", { hasText: "Settings" }).click();
+    for (const d of "2468") await page.locator("#reg-sheet .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
+    await page.waitForSelector("#reg-sbx-flip");
+  };
+  await settings();
+  await page.locator("#reg-testkey").fill("rk_live_abcdefghijklmnop1234");
+  await page.locator("#reg-sheet button", { hasText: "Save" }).click();
+  assert.match(await page.locator("#reg-sheet .reg-warn").textContent(), /only takes a test key/);
+  await page.locator("#reg-testkey").fill("rk_test_abcdefghijklmnop1234");
+  await page.locator("#reg-sheet button", { hasText: "Save" }).click();
+  await settings();
+  await page.locator("#reg-sbx-flip").click();
+  await page.waitForSelector("#reg-sbx-bar");
+  assert.match(await page.locator(".reg-sbx-chip").textContent(), /SANDBOX/);
+  await layout(page, "sandbox landscape", 960);
+  await page.screenshot({ animations: "disabled", path: `${OUT}18-sandbox-960.png` });
+  // Off season: no one clocked in, so the sandbox's test cashier.
+  await page.locator("#reg-cashier").click();
+  await page.locator(".reg-person", { hasText: "Sandbox tester" }).click();
+  // A cash sale with a 10 ft+ tree, a VIP typed in, and a card sale.
+  await addTree(page, "Fraser", 255);
+  await page.locator(".reg-cash").click(); await page.locator(".reg-give").first().click(); await page.locator(".reg-done").click();
+  assert.match(await page.locator(".reg-vip-done").textContent(), /Sandbox cash sale \(not recorded\)/);
+  await page.locator("#reg-vip button", { hasText: "Type their details" }).click();
+  await page.locator("#reg-vip-name").fill("Sandy Testcase"); await page.locator("#reg-vip-phone").fill("8125550100");
+  await page.locator("#reg-sheet button", { hasText: "Add to the VIP list" }).click();
+  await page.waitForSelector("#reg-toast:has-text('Sandbox')");
+  await addTree(page, "Balsam", 50);
+  await page.locator(".reg-card").click();
+  try { await page.waitForSelector(".reg-pay-msg:has-text('Tap')", { timeout: 5000 }); }
+  catch (e) { await page.screenshot({ path: `${OUT}debug-sbx.png` }); throw new Error(`no card prompt: ${await page.locator("#reg-sheet").textContent().catch(() => "")} | reader ${await page.locator("#reg-reader").textContent()}`); }
+  await page.evaluate(() => window.__approve());
+  await page.waitForSelector(".reg-pay-msg:has-text('Sandbox: not recorded')");
+  await page.locator("#reg-sheet button", { hasText: "Next sale" }).click();
+  await page.waitForTimeout(500);
+  const q = await page.evaluate(() => [JSON.parse(localStorage.getItem("reg.salesq") || "[]").length, JSON.parse(localStorage.getItem("reg.vipq") || "[]").length, JSON.parse(localStorage.getItem("reg.sbx.log") || "[]").length]);
+  assert.deepEqual(q, [0, 0, 2], "nothing queued for the site; two sales in the sandbox log");
+  assert.equal((await leaderSales()).sales.length, before, "the site has no new sale");
+  const r = await fetch(app.base + "/api/leader-unlock", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": "10.90.0.3", "x-device-id": "dev-reg-sbx-0001" }, body: JSON.stringify({ pin: "1225", name: "Check Leader" }) });
+  const list = await (await fetch(app.base + "/api/vip", { headers: { cookie: r.headers.get("set-cookie").split(";")[0], "x-test-ip": "10.90.0.3", "x-device-id": "dev-reg-sbx-0001" } })).json();
+  assert.ok(!(list.rows || []).some((x) => x.name === "Sandy Testcase"), "no VIP added on the site");
+  // Today in the sandbox shows them; the real log doesn't.
+  await page.locator(".reg-icon[aria-label='Menu']").click();
+  await page.locator(".reg-mrow", { hasText: "Today" }).click();
+  assert.match(await page.locator("#reg-sheet-h").textContent(), /sandbox/);
+  assert.equal(await page.locator(".reg-srow").count(), 2);
+  await page.locator("#reg-sheet button", { hasText: "Clear the sandbox sales" }).click();
+  // Off again: no bar, and a sale goes to the site as before (with a real clocked-in adult).
+  await settings();
+  await page.locator("#reg-sbx-flip").click();
+  await page.waitForFunction(() => !document.querySelector("#reg-sbx-bar"));
+  assert.deepEqual((await page.evaluate(() => window.__app.calls.filter((c) => c[0] === "setSandbox"))).map((c) => c[1]), [true, false]);
+  await clockIn(page.request, "Real Ringer", "adult");
+  await page.reload(); await page.waitForSelector(".reg-item");
+  await pickCashier(page, "Real Ringer");
+  await addTree(page, "Balsam", 50);
+  await page.locator(".reg-cash").click(); await page.locator(".reg-give").first().click(); await page.locator(".reg-done").click();
+  await page.waitForFunction(() => !JSON.parse(localStorage.getItem("reg.salesq") || "[]").length);
+  assert.equal((await leaderSales()).sales.length, before + 1, "recorded again once sandbox is off");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: sandbox can't be switched with a sale open; the bar fits at 600 and 375", async () => {
+  for (const [size, w, name] of [[PORT, 600, "600"], [PHONE, 375, "375"]]) {
+    const { ctx, page, errors } = await tablet(size);
+    await page.waitForSelector(".reg-item");
+    await page.locator(".reg-item").first().click();
+    await page.locator(".reg-icon[aria-label='Menu']").click();
+    await page.locator(".reg-mrow", { hasText: "Settings" }).click();
+    for (const d of "2468") await page.locator("#reg-sheet .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
+    await layout(page, `settings ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}19-settings-${name}.png` });
+    await page.locator("#reg-sbx-flip").click();
+    assert.match(await page.locator("#reg-sheet .reg-warn").textContent(), /Finish or clear the sale/);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => { localStorage.setItem("reg.cart", "[]"); const a = JSON.parse(localStorage.getItem("fake.app") || "null") || { keySet: true, mode: "test", pinSet: true, pin: "2468", testKeySet: false }; a.sandbox = true; localStorage.setItem("fake.app", JSON.stringify(a)); });
+    await page.reload(); await page.waitForSelector("#reg-sbx-bar");
+    await layout(page, `sandbox ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}20-sandbox-${name}.png` });
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+// ---------- Dec 6, 2026: the app PIN ----------
+test("399 Trees: a leader sets the app PIN; the app opens locked; a wrong PIN says so; the right one opens it with the sale still there", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await page.waitForSelector(".reg-item");
+  assert.equal(await page.locator("#reg-lock").count(), 0, "no lock until a PIN is set");
+  await page.locator(".reg-icon[aria-label='Menu']").click();
+  await page.locator(".reg-mrow", { hasText: "Settings" }).click();
+  for (const d of "2468") await page.locator("#reg-sheet .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
+  await page.locator("#reg-apppin").fill("1225");
+  await page.locator("#reg-sheet button", { hasText: "Save" }).click();
+  await page.locator(".reg-item").first().click();
+  await page.reload(); await page.waitForSelector("#reg-lock");
+  await layout(page, "lock 960", 960);
+  await page.screenshot({ animations: "disabled", path: `${OUT}21-lock-960.png` });
+  const lockKey = (d) => page.locator("#reg-lock .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
+  for (const d of "1111") await lockKey(d);
+  assert.match(await page.locator("#reg-lock .reg-warn").textContent(), /Wrong PIN/);
+  // Back doesn't get around it.
+  assert.equal(await page.evaluate(() => window.__regBack()), true);
+  assert.equal(await page.locator("#reg-lock").count(), 1);
+  for (const d of "1225") await lockKey(d);
+  await page.waitForFunction(() => !document.querySelector("#reg-lock"));
+  assert.equal(await page.locator(".reg-line, #reg-sum").first().count(), 1);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("reg.cart")).length), 1, "the sale stayed");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: the lock fits at 600 and 375, and five wrong tries wait", async () => {
+  for (const [size, w, name] of [[PORT, 600, "600"], [PHONE, 375, "375"]]) {
+    const { ctx, page, errors } = await tablet(size);
+    await page.evaluate(() => { const a = JSON.parse(localStorage.getItem("fake.app") || "null") || { keySet: true, mode: "test", pinSet: true, pin: "2468" }; a.appPin = "1225"; localStorage.setItem("fake.app", JSON.stringify(a)); });
+    await page.reload(); await page.waitForSelector("#reg-lock");
+    await layout(page, `lock ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}22-lock-${name}.png` });
+    for (let i = 0; i < 5; i++) for (const d of "9999") await page.locator("#reg-lock .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
+    assert.match(await page.locator("#reg-lock .reg-warn").textContent(), /Wait 30 seconds/);
+    for (const d of "1225") await page.locator("#reg-lock .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
+    assert.equal(await page.locator("#reg-lock").count(), 1, "still locked while waiting, even with the right PIN");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
 });

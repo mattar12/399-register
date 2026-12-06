@@ -38,6 +38,16 @@ file carries that header; new files get it too.
   or type their name, cell and email. It's added to the site's VIP list as added by the cashier.
 - **Tip**: in Misc, typed like a Misc item, recorded as the item "Tip".
 - **Cashier**: adults only, picked from the adults clocked in.
+- **App PIN**: a leader sets it in Settings (Matt chose 1225; it's typed in on the tablet, never
+  written in the code, because the GitHub repo is public). The app opens locked, and locks again
+  after 30 minutes with no taps or 2 minutes in the background, never during a card payment.
+  Five wrong tries wait 30 seconds. Settings > Turn the app PIN off removes it.
+- **Sandbox** (Settings, behind the settings PIN): for testing and next season's changes. While
+  it's on, sales and VIP sign-ups stay on the tablet (menu > Today in the sandbox, with Clear)
+  and never reach the site, and cards use the sandbox's own Stripe **test** key (Settings; live
+  keys are refused there), so no real money moves. The live key stays saved. Prices, SKUs and
+  who's clocked in are still read from the site. A striped SANDBOX chip and a note show it's on;
+  off season, "Sandbox tester" stands in as cashier. It can't be switched with a sale open.
 - **Portrait** (the tablet stood up) and phones: only the total, Card and Cash stay at the
   bottom; tap the total to see and change the items. Landscape keeps the sale down the right.
 

@@ -46,10 +46,14 @@ import org.json.JSONObject
 // The page's window.RegisterApp (assets/register.js) and the Stripe Terminal SDK between them.
 //
 // Page -> app (called on a background thread; the ones that answer return JSON text):
-//   status()                      {keySet, mode, pinSet}. Never the key.
+//   status()                      {keySet, mode, pinSet, sandbox, testKeySet, mainMode}. Never a key.
 //   info()                        {version}
 //   checkPin(pin)                 true or false
 //   saveSettings(oldPin, key, newPin)   {ok, error | message}
+//   saveTestKey(pin, key)         the sandbox's test key {ok, error | message}
+//   setSandbox(pin, on)           sandbox on or off {ok, error | message}; the reader reconnects
+//   checkAppPin(pin)              the app lock's PIN: true or false
+//   saveAppPin(settingsPin, pin)  a new app PIN, or blank to turn the lock off {ok, error | message}
 //   connect(simulated)            find the reader over Bluetooth (the last one used first), connect
 //   disconnect()
 //   charge(sid, cents, summary)   make the PaymentIntent, take the card, report the result
@@ -107,10 +111,38 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
     private fun failed(error: String) = payment("failed", JSONObject().put("error", error))
 
     // ---------- settings ----------
-    @JavascriptInterface fun status(): String = JSONObject().put("keySet", stripe.key.isNotBlank()).put("mode", stripe.mode).put("pinSet", stripe.pinSet).toString()
+    @JavascriptInterface fun status(): String = JSONObject().put("keySet", stripe.key.isNotBlank()).put("mode", stripe.mode).put("pinSet", stripe.pinSet)
+        .put("sandbox", stripe.sandbox).put("testKeySet", stripe.testKey.isNotBlank()).put("appPinSet", stripe.appPinSet).put("mainMode", if (stripe.mainKey.contains("_live_")) "live" else if (stripe.mainKey.isNotBlank()) "test" else "").toString()
     @JavascriptInterface fun info(): String = JSONObject().put("version", BuildConfig.VERSION_NAME).put("code", BuildConfig.VERSION_CODE).toString()
     @JavascriptInterface fun checkPin(pin: String): Boolean = stripe.checkPin(pin)
-    @JavascriptInterface fun saveSettings(oldPin: String, key: String, newPin: String): String = stripe.save(oldPin, key, newPin).toString()
+    @JavascriptInterface fun saveSettings(oldPin: String, key: String, newPin: String): String {
+        val r = stripe.save(oldPin, key, newPin)
+        if (r.optBoolean("ok") && key.isNotBlank() && !stripe.sandbox) resetReader("Key changed. Connect the reader again.")
+        return r.toString()
+    }
+    @JavascriptInterface fun checkAppPin(pin: String): Boolean = stripe.checkAppPin(pin)
+    @JavascriptInterface fun saveAppPin(settingsPin: String, pin: String): String = stripe.saveAppPin(settingsPin, pin).toString()
+    @JavascriptInterface fun saveTestKey(pin: String, key: String): String {
+        val r = stripe.saveTestKey(pin, key)
+        if (r.optBoolean("ok") && stripe.sandbox) resetReader("Key changed. Connect the reader again.")
+        return r.toString()
+    }
+    @JavascriptInterface fun setSandbox(pin: String, on: Boolean): String {
+        if (on == stripe.sandbox) return JSONObject().put("ok", true).put("message", if (on) "Sandbox is already on." else "Sandbox is already off.").toString()
+        val r = stripe.setSandbox(pin, on)
+        if (r.optBoolean("ok")) resetReader(if (on) "Sandbox on: the reader uses the test key now. Connect it again." else "Sandbox off: connect the reader again for real cards.")
+        return r.toString()
+    }
+    // A different key is in use: the reader's session and the SDK's saved token belong to the old
+    // one, so both go and the reader is connected again with the new key.
+    private fun resetReader(message: String) {
+        connectJob?.cancel()
+        activity.lifecycleScope.launch {
+            runCatching { if (connected() != null) Terminal.getInstance().disconnectReader() }
+            runCatching { if (Terminal.isInitialized()) Terminal.getInstance().clearCachedCredentials() }
+            sendReader("disconnected", null, message)
+        }
+    }
 
     // ---------- updating the app from GitHub (Updater.kt) ----------
     // Events: {type: "update", status: "checked", available, version, current} | {status: "downloading", progress}

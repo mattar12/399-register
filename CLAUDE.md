@@ -25,12 +25,19 @@ Rules:
   generated code (scripts/make-qr.mjs there): copy it again if that changes, never edit it.
 - Cashiers are adults clocked in (Matt, Dec 6, 2026). Tip is a typed item named "Tip".
 - Adding anything must never move the item list's scroll (paint() keeps scrollTop).
+- Sandbox (Matt, Dec 6, 2026: nothing he tests for next season may reach this season's sales):
+  while stripe.sandbox is on, record() never queues for the site (reg.sbx.log), VIP adds stay in
+  reg.sbx.vip, and StripeApi uses the separate test-only key. Anything new that writes to the
+  site must check sandboxOn() first.
+- App PIN (Matt chose 1225): set on the tablet, stored as a salted hash (StripeApi.kt). Never
+  put the PIN itself in this repo: it's public.
 - The page (app/src/main/assets) is served by MainActivity at https://399trees.netlify.app/_register/
   from the APK (WebViewAssetLoader), so its /api calls are same origin. base.css and fonts/ are
   copies from the tree lot app's public/ (styles.css with url(/fonts/ made relative): copy again
   if the design changes there.
 - The Stripe key never reaches the page. The page asks RegisterApp.status() (keySet, mode,
-  pinSet) and saves through saveSettings(); StripeApi.kt keeps the key and a salted PIN hash.
+  pinSet, sandbox, testKeySet, appPinSet) and saves through saveSettings() / saveTestKey() /
+  saveAppPin() / setSandbox(); StripeApi.kt keeps the key and a salted PIN hash.
 - A PaymentIntent's idempotency key is pi-<sale id>-<cents>, so a retry never charges twice.
   "succeeded" goes to the page only after Stripe says the PaymentIntent is paid for the sale's
   amount. A card in flight is kept in localStorage reg.paying and settled on the next open.

@@ -16,13 +16,24 @@ import java.security.SecureRandom
 // Netlify). Best is a restricted key with Terminal and PaymentIntents set to Write and nothing
 // else, so a lost tablet can't move money anywhere: roll the key in Stripe if it goes missing.
 //
+// Sandbox (Matt, Dec 6, 2026: "add the ability to put only the android app in sandbox mode. I'm
+// developing this for next year's season and I don't want anything I do on the app and testing
+// to actually reflect in this year's sales"): a second key slot that only takes a TEST key. While
+// sandbox is on, every Stripe call uses it, so no real card can be charged; the main key stays
+// saved and comes back when sandbox goes off. The page keeps sandbox sales off the site.
+//
 // Everything here blocks: call it off the main thread.
 class StripeApi(context: Context) {
     private val prefs = context.getSharedPreferences("stripe", Context.MODE_PRIVATE)
 
-    // ---------- settings: the key and the settings PIN ----------
-    val key: String get() = prefs.getString("key", "") ?: ""
-    val mode: String get() = when { key.contains("_live_") -> "live"; key.contains("_test_") -> "test"; else -> "" }
+    // ---------- settings: the keys, sandbox and the settings PIN ----------
+    val mainKey: String get() = prefs.getString("key", "") ?: ""
+    val testKey: String get() = prefs.getString("testKey", "") ?: ""
+    val sandbox: Boolean get() = prefs.getBoolean("sandbox", false)
+    // The key in use: the test key in sandbox, else the main one.
+    val key: String get() = if (sandbox) testKey else mainKey
+    val mode: String get() = modeOf(key)
+    private fun modeOf(k: String) = when { k.contains("_live_") -> "live"; k.contains("_test_") -> "test"; else -> "" }
     val pinSet: Boolean get() = prefs.contains("pinHash")
 
     fun checkPin(pin: String): Boolean {
@@ -45,15 +56,48 @@ class StripeApi(context: Context) {
             try { call("GET", "/terminal/locations", mapOf("limit" to "1"), keyOverride = newKey) }
             catch (e: StripeError) { return err(if (e.status == 401) "Stripe refused that key. Copy it again from the Stripe Dashboard." else if (e.status == 403) "That key isn't allowed to use Terminal. In Stripe, give the restricted key Terminal: Write and PaymentIntents: Write." else "Couldn't check the key: ${e.message}") }
             catch (e: IOException) { return err("No internet. The key can't be checked without the Wi-Fi.") }
-            val oldMode = mode
             prefs.edit().putString("key", newKey).apply()
-            if (mode != oldMode) prefs.edit().remove("location").apply()
         }
         if (newPin.isNotBlank()) {
             val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
             prefs.edit().putString("pinSalt", salt).putString("pinHash", hash(newPin, salt)).apply()
         }
-        return JSONObject().put("ok", true).put("message", if (newKey.isNotBlank()) "Saved. ${if (mode == "live") "Live: real cards." else "Test mode: no real money."}" else "Saved.")
+        return JSONObject().put("ok", true).put("message", if (newKey.isNotBlank()) "Saved. ${if (modeOf(newKey) == "live") "Live: real cards." else "Test mode: no real money."}" else "Saved.")
+    }
+
+    // The sandbox's own key: test keys only (rk_test_ or sk_test_), checked with Stripe first.
+    fun saveTestKey(oldPin: String, newKey: String): JSONObject {
+        if (!checkPin(oldPin)) return err("Wrong settings PIN.")
+        if (!Regex("^(sk|rk)_test_[A-Za-z0-9]{16,250}$").matches(newKey)) return err(if (newKey.contains("_live_")) "The sandbox only takes a test key (rk_test_ or sk_test_), so no real card can be charged." else "That doesn't look like a Stripe test key. It starts rk_test_ or sk_test_.")
+        try { call("GET", "/terminal/locations", mapOf("limit" to "1"), keyOverride = newKey) }
+        catch (e: StripeError) { return err(if (e.status == 401) "Stripe refused that key. Copy it again from the Stripe Dashboard (Test mode)." else "Couldn't check the key: ${e.message}") }
+        catch (e: IOException) { return err("No internet. The key can't be checked without the Wi-Fi.") }
+        prefs.edit().putString("testKey", newKey).apply()
+        return JSONObject().put("ok", true).put("message", "Sandbox test key saved.")
+    }
+
+    // On or off, behind the settings PIN.
+    fun setSandbox(pin: String, on: Boolean): JSONObject {
+        if (!checkPin(pin)) return err("Wrong settings PIN.")
+        prefs.edit().putBoolean("sandbox", on).apply()
+        return JSONObject().put("ok", true).put("message", if (on) "Sandbox on. Nothing goes to the tree lot's records." else "Sandbox off. Sales are recorded again.")
+    }
+
+    // ---------- the app PIN ----------
+    // Matt, Dec 6, 2026: "We also need to pin protect the app. Pin should be 1225." Everyone at the
+    // lot types it to open the app; the settings PIN stays the leaders' own. It's set on the tablet
+    // (Settings) and kept here as a salted hash, never in the code: the GitHub repo is public.
+    val appPinSet: Boolean get() = prefs.contains("appPinHash")
+    fun checkAppPin(pin: String): Boolean = !appPinSet || hash(pin, prefs.getString("appPinSalt", "")!!) == prefs.getString("appPinHash", "")
+    // A new app PIN (4 digits), or blank to turn the lock off. Behind the settings PIN.
+    fun saveAppPin(settingsPin: String, newPin: String): JSONObject {
+        if (!pinSet) return err("Save a settings PIN first.")
+        if (!checkPin(settingsPin)) return err("Wrong settings PIN.")
+        if (newPin.isBlank()) { prefs.edit().remove("appPinHash").remove("appPinSalt").apply(); return JSONObject().put("ok", true).put("message", "App PIN off. The app opens without one.") }
+        if (!Regex("^\\d{4}$").matches(newPin)) return err("The app PIN is 4 digits.")
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString("appPinSalt", salt).putString("appPinHash", hash(newPin, salt)).apply()
+        return JSONObject().put("ok", true).put("message", "App PIN saved. Everyone types it to open the app.")
     }
 
     private fun err(m: String) = JSONObject().put("ok", false).put("error", m)
@@ -91,9 +135,11 @@ class StripeApi(context: Context) {
     }
 
     // The Terminal location readers register to: saved, else the account's own (the one named
-    // LOCATION_NAME, else the first), else one made here. Kept per mode.
+    // LOCATION_NAME, else the first), else one made here. Kept per mode (test and live are
+    // separate in Stripe), so switching sandbox never sends a reader to the wrong one.
     fun locationId(): String {
-        prefs.getString("location", null)?.let { return it }
+        val pref = "location_$mode"
+        prefs.getString(pref, null)?.let { return it }
         val list = call("GET", "/terminal/locations", mapOf("limit" to "10")).optJSONArray("data")
         var id: String? = null
         if (list != null) {
@@ -104,10 +150,10 @@ class StripeApi(context: Context) {
             "display_name" to LOCATION_NAME, "address[line1]" to "Troop 399 Christmas Tree Lot",
             "address[city]" to "Evansville", "address[state]" to "IN", "address[postal_code]" to "47712", "address[country]" to "US",
         ), idem = "loc-$mode-v1").getString("id")
-        prefs.edit().putString("location", id).apply()
+        prefs.edit().putString(pref, id).apply()
         return id!!
     }
-    fun forgetLocation() = prefs.edit().remove("location").apply()
+    fun forgetLocation() = prefs.edit().remove("location_$mode").apply()
 
     fun connectionToken(): String = call("POST", "/terminal/connection_tokens", mapOf("location" to locationId())).getString("secret")
 

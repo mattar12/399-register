@@ -261,3 +261,27 @@ dialog.reg-sheet.qr { width: min(560px, calc(100vw - 32px)); }
   .reg-vip-b { grid-template-columns: 1fr; }
   .reg-tags { grid-template-columns: 1fr; }
 }
+
+/* ---------- sandbox (Dec 6, 2026) ---------- */
+/* Hard to miss: a striped band across the top bar's bottom edge, a SANDBOX chip, and a striped
+   note at the top of the items. Gold and ink stripes, the same tokens as the site's warnings. */
+.reg-sbx .reg-top { box-shadow: inset 0 -6px 0 0 var(--gold); background-image: repeating-linear-gradient(135deg, transparent 0 22px, rgb(0 0 0 / .14) 22px 44px); }
+.reg-sbx-chip { background: repeating-linear-gradient(135deg, var(--gold) 0 8px, color-mix(in srgb, var(--gold) 75%, var(--ink)) 8px 16px); }
+.reg-sbx-bar { margin: 0; display: flex; align-items: center; gap: 10px; min-height: var(--tap-min); padding: 10px 14px; border-radius: var(--r-sm); border: 2px dashed var(--gold); background: var(--gold-soft); color: var(--gold-ink); font-weight: 700; font-size: var(--t-small); }
+.reg-sbx-bar .ms { color: var(--gold); flex: none; }
+.reg-sbx-card { display: grid; gap: 10px; padding: 14px; border-radius: var(--radius); border: 2px solid var(--line); background: var(--card2); }
+.reg-sbx-card.on { border: 2px dashed var(--gold); background: var(--gold-soft); }
+.reg-sbx-h { display: flex; gap: 10px; align-items: flex-start; }
+.reg-sbx-h > .ms { color: var(--gold); font-size: 28px; }
+.reg-sbx-h div { display: grid; gap: 2px; }
+.reg-sbx-h span { color: var(--muted); font-size: var(--t-small); }
+
+/* ---------- the app lock (Dec 6, 2026) ---------- */
+/* Covers everything, the open sheet included (z-index over the dialog's top layer isn't possible,
+   so lock() closes an open sheet first). Big keys for gloves. */
+.reg-lock { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; overflow-y: auto; padding: calc(var(--safe-t) + 16px) 16px calc(var(--safe-b) + 16px); background: var(--brand); }
+.reg-lock-box { width: min(400px, 100%); display: grid; justify-items: center; gap: 12px; padding: 24px; border-radius: var(--r-lg); background: var(--card); color: var(--ink); box-shadow: var(--shadow); }
+.reg-lock-box img { border-radius: 14px; }
+.reg-lock-box h2 { margin: 0; font-size: var(--t-head); }
+.reg-lock-box .reg-keys { width: 100%; }
+.reg-lock-box .reg-warn { width: 100%; text-align: center; box-sizing: border-box; }

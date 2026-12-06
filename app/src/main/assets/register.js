@@ -35,6 +35,17 @@
 //   a typed amount like Misc, recorded as the item "Tip".
 //   Cashier (same day: "the cashier can only be an adult. Choose from adults that are currently
 //   clocked in"): the picker lists adults only; a scout saved as cashier before is dropped.
+//   Sandbox ("add the ability to put only the android app in sandbox mode. I'm developing this
+//   for next year's season and I don't want anything I do on the app and testing to actually
+//   reflect in this year's sales"): a switch in Settings (PIN). While on, sales and VIP sign-ups
+//   stay on the tablet (reg.sbx.log, reg.sbx.vip) and never reach the site; cards use the
+//   sandbox's own Stripe TEST key (StripeApi.kt), so no real card is charged. The site is still
+//   read (prices, SKUs, who's clocked in): reading changes nothing there. A striped bar says so.
+//   App PIN ("We also need to pin protect the app. Pin should be 1225"): the app opens locked
+//   when a leader has set an app PIN in Settings, and locks again after 30 minutes with no taps
+//   or when it comes back after 2 minutes in the background. Never during a card payment. The
+//   PIN is set on the tablet, not written in this code: the GitHub repo is public. Five wrong
+//   tries wait 30 seconds. The sale on the register is kept while locked.
 //   VIP list: "If a sale includes a tree 10ft+ (based on the sku), display a question asking if
 //   the customer would like to be added to our VIP tree list. If yes, offer the qr code, or the
 //   form to enter customer details." Asked once the sale is paid. The QR is the site's /join
@@ -101,10 +112,15 @@
   // The app's Stripe settings: { keySet, mode: test | live, pinSet }. Never the key.
   const appStatus = () => (native ? fromApp(() => native.status(), {}) : {});
   let stripe = appStatus();
+  // In the app the switch lives with the keys (StripeApi.kt); in a browser, on this page only.
+  const sandboxOn = () => (native ? !!stripe.sandbox : !!getJ("reg.sandbox"));
+  // Where this mode's own tablet log is kept: sandbox sales never mix with real ones.
+  const LOGK = () => (sandboxOn() ? "reg.sbx.log" : "reg.log");
   let listState = items.length ? "ok" : "loading";
   let reader = { status: native ? "disconnected" : "none" };
   let clearArmed = false, clearTimer = null;
-  let last = getJ("reg.last");
+  let last = getJ(sandboxOn() ? "reg.sbx.last" : "reg.last");
+  const LASTK = () => (sandboxOn() ? "reg.sbx.last" : "reg.last");
   // A newer app on GitHub (Updater.kt): { available, version, current, url } from checkUpdate().
   let update = null, updateProgress = null, updateSheetOpen = false;
 
@@ -204,17 +220,18 @@
   const UNDO_MS = 5000;
   // The tablet's own log (Today on this tablet), last 400 sales; the site's Sales is the record.
   function logSale(sale, card = null) {
-    const log = (Array.isArray(getJ("reg.log")) ? getJ("reg.log") : []).filter((x) => x.sid !== sale.sid);
+    const log = (Array.isArray(getJ(LOGK())) ? getJ(LOGK()) : []).filter((x) => x.sid !== sale.sid);
     log.push({ sid: sale.sid, at: sale.at, total: sale.total, pay: sale.pay, by: sale.by, what: summaryOf(sale.lines), trees: sale.lines.filter((x) => x.k === "tree").reduce((a, x) => a + x.qty, 0), ...(card ? { card } : {}) });
-    setJ("reg.log", log.slice(-400));
+    setJ(LOGK(), log.slice(-400));
   }
   function record(pay, extra = {}, lines = cart, sid = newSid()) {
     const t = lines.reduce((a, x) => a + x.each * x.qty, 0);
     const sale = { sid, at: new Date().toISOString(), lines: lines.map(wire), total: t, pay, given: extra.given ?? null,
       by: cashier?.name || "", role: cashier?.role || "" };
-    if (!queue().some((x) => x.sid === sale.sid)) setJ("reg.salesq", [...queue(), sale]);
+    // Sandbox: kept in the tablet's sandbox log only. Never queued, so never sent to the site.
+    if (!sandboxOn() && !queue().some((x) => x.sid === sale.sid)) setJ("reg.salesq", [...queue(), sale]);
     logSale(sale, extra.card || null);
-    last = { sid: sale.sid, total: t, pay, at: sale.at, undone: false }; setJ("reg.last", last);
+    last = { sid: sale.sid, total: t, pay, at: sale.at, undone: false, ...(sandboxOn() ? { sandbox: true } : {}) }; setJ(LASTK(), last);
     if (lines === cart) { cart = []; saveCart(); }
     paint(); flush();
     return sale;
@@ -225,10 +242,11 @@
   async function undo(sale) {
     if (flushP) await flushP.catch(() => {});
     const done = (text) => {
-      last = { ...(last || {}), sid: sale.sid, undone: true }; setJ("reg.last", last);
-      setJ("reg.log", (getJ("reg.log") || []).map((x) => (x.sid === sale.sid ? { ...x, undone: true } : x)));
+      last = { ...(last || {}), sid: sale.sid, undone: true }; setJ(LASTK(), last);
+      setJ(LOGK(), (getJ(LOGK()) || []).map((x) => (x.sid === sale.sid ? { ...x, undone: true } : x)));
       paint(); toast(text);
     };
+    if (sandboxOn()) return done("Sandbox sale undone.");
     if (queue().some((x) => x.sid === sale.sid)) { setJ("reg.salesq", queue().filter((x) => x.sid !== sale.sid)); return done("Sale undone. Nothing was recorded."); }
     try {
       const d = await api("/api/sales", { action: "undo", sid: sale.sid, day: lotDay(sale.at) });
@@ -288,10 +306,15 @@
   // From the app: { type: "reader", status, battery, serial, simulated, progress, message }
   // | { type: "prompt", text } | { type: "intent", pi } | { type: "payment", status, pi, brand, last4, error }
   // | { type: "check", pi, paid, amount, brand, last4, error }.
-  let payHandler = null, checkHandler = null;
+  let payHandler = null, checkHandler = null, reconnectAfter = false;
   window.__regEvent = (raw) => {
     let e; try { e = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return; }
-    if (e.type === "reader") { reader = { ...reader, ...e }; paintReader(); if (readerSheetOpen) readerSheet(); if (e.message && e.status === "disconnected") toast(e.message, 5000); }
+    if (e.type === "reader") {
+      reader = { ...reader, ...e }; paintReader(); if (readerSheetOpen) readerSheet();
+      // After a key switch (sandbox on or off) the app drops the reader; connect again with the new key.
+      if (e.status === "disconnected" && reconnectAfter) { reconnectAfter = false; if (stripe.keySet) { connectReader(!!getJ("reg.simulated")); return; } }
+      if (e.message && e.status === "disconnected") toast(e.message, 5000);
+    }
     else if (e.type === "check") { if (checkHandler) checkHandler(e); }
     else if (e.type === "update") onUpdate(e);
     else if (payHandler) payHandler(e);
@@ -374,6 +397,8 @@
       sheetH("person", "Who's the cashier?"),
       a.length ? el("p", { class: "reg-hint", text: "Tap your name. The cashier is an adult who's clocked in." }) : el("p", { class: "reg-warn", text: onLot ? "No adult is clocked in. Clock in on your phone, then Refresh." : "Couldn't load who's clocked in. Check the Wi-Fi, then Refresh." }),
       ...list("Adults clocked in", a, "adult"),
+      // Off season nobody is clocked in: the sandbox can ring sales as a test cashier.
+      sandboxOn() ? el("button", { type: "button", class: "reg-person", onclick: () => pick({ name: "Sandbox tester" }, "adult") }, icon("bolt"), el("span", { text: "Sandbox tester" })) : null,
       el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: async (e) => { e.currentTarget.disabled = true; await loadOnLot(); cashierSheet(then); } }, icon("refresh"), "Refresh"),
       ghost("Cancel", closeSheet),
     ], "wide");
@@ -464,7 +489,7 @@
     const undoBtn = sale ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => { closeSheet(); undo(sale); } }, icon("undo"), "Undo") : null;
     if (undoBtn) setTimeout(() => undoBtn.remove(), UNDO_MS);
     openSheet([sheetH("star", "VIP tree list"),
-      sale ? el("p", { class: "reg-vip-done" }, el("span", { text: `Cash sale recorded · ${money(sale.total)}` }), undoBtn) : null,
+      sale ? el("p", { class: "reg-vip-done" }, el("span", { text: `${sandboxOn() ? "Sandbox cash sale (not recorded)" : "Cash sale recorded"} · ${money(sale.total)}` }), undoBtn) : null,
       vipBlock(tree)], "wide");
   }
   function vipQr(tree) {
@@ -500,6 +525,8 @@
       setJ("reg.vipq", [...vipQueue(), { action: "add", sid: newSid(), name: name.value.trim(), phone: cell.value.trim(), email: mail.value.trim(), type: tree.name, size: sized ? tree.size : "", count: "1",
         notes: `Bought a ${tree.name} ${tree.size} on ${new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "numeric" })} at the tablet.`, by: cashier?.name || "399 Trees tablet" }]);
       setJ("reg.vipdraft", null);
+      // Sandbox: kept on the tablet (reg.sbx.vip), never sent to the site's VIP list.
+      if (sandboxOn()) { const q = vipQueue(); const v = q.pop(); setJ("reg.vipq", q); setJ("reg.sbx.vip", [...(getJ("reg.sbx.vip") || []), v].slice(-100)); closeSheet(); toast("Sandbox: not added to the real VIP list."); return; }
       closeSheet(); toast(`${name.value.trim().split(" ")[0]} is on the VIP list.`); sendVips();
     } }, icon("check"), "Add to the VIP list");
     openSheet([sheetH("star", "Add to the VIP list"),
@@ -550,7 +577,7 @@
       el("button", { type: "button", class: "btn btn-go reg-wide reg-done", onclick: () => {
         const sale = record("cash", { given }); closeSheet(); buzz([15, 60, 15]);
         const big = bigTreeIn(sale.lines);
-        if (big) vipAsk(big, sale); else toast(`Cash sale recorded · ${money(t)}`, UNDO_MS, { label: "Undo", run: () => undo(sale) });
+        if (big) vipAsk(big, sale); else toast(`${sandboxOn() ? "Sandbox cash sale (not recorded)" : "Cash sale recorded"} · ${money(t)}`, UNDO_MS, { label: "Undo", run: () => undo(sale) });
       } }, icon("check"), "Done, record the sale"),
       ghost("Back", cashSheet),
     ], "pad");
@@ -561,7 +588,7 @@
     if (needCashier(cardStart)) return;
     if (!native) return manualCardSheet();
     stripe = appStatus();
-    if (!stripe.keySet) return openSheet([sheetH("credit_card", "Card"), el("p", { class: "reg-warn", text: "No Stripe key yet. A leader adds it in Settings (menu, top right)." }), ghost("Close", closeSheet)]);
+    if (!stripe.keySet) return openSheet([sheetH("credit_card", "Card"), el("p", { class: "reg-warn", text: sandboxOn() ? "Sandbox cards use a Stripe test key. A leader adds it in Settings (menu, top right)." : "No Stripe key yet. A leader adds it in Settings (menu, top right)." }), ghost("Close", closeSheet)]);
     if (total() < 50) return openSheet([sheetH("credit_card", "Card"), el("p", { class: "reg-warn", text: "Cards need at least $0.50." }), ghost("Close", closeSheet)]);
     if (!readerReady()) return readerSheet();
     charge();
@@ -607,7 +634,7 @@
     setJ("reg.paying", null);
     buzz([15, 60, 15]);
     const big = bigTreeIn(sale.lines);
-    openSheet([sheetH("check_circle", "Approved"), el("div", { class: "reg-pay" }, el("div", { class: "reg-pay-art ok" }, icon("check_circle", "fill")), el("strong", { class: "reg-pay-amt", text: money(sale.total) }), el("p", { class: "reg-pay-msg", text: `${cardText(card)}. Sale recorded. Hand back the card.` })),
+    openSheet([sheetH("check_circle", "Approved"), el("div", { class: "reg-pay" }, el("div", { class: "reg-pay-art ok" }, icon("check_circle", "fill")), el("strong", { class: "reg-pay-amt", text: money(sale.total) }), el("p", { class: "reg-pay-msg", text: `${cardText(card)}. ${sandboxOn() ? "Sandbox: not recorded." : "Sale recorded."} Hand back the card.` })),
       big ? vipBlock(big) : el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, icon("add"), "Next sale")], big ? "pay wide" : "pay");
     paint();
     // Closes by itself for the next customer, except while the VIP question is up.
@@ -622,7 +649,7 @@
       checkHandler = null;
       if (e.error) return; // no internet: asked again on the next open
       if (e.paid) {
-        if (!queue().some((x) => x.sid === p.sid) && !(getJ("reg.log") || []).some((x) => x.sid === p.sid)) record("card", { card: { pi: p.pi, brand: e.brand || "", last4: e.last4 || "" } }, p.lines, p.sid);
+        if (!queue().some((x) => x.sid === p.sid) && !(getJ(LOGK()) || []).some((x) => x.sid === p.sid)) record("card", { card: { pi: p.pi, brand: e.brand || "", last4: e.last4 || "" } }, p.lines, p.sid);
         toast(`A card payment from before went through (${money(p.total)}). It's recorded.`, 6000);
       }
       setJ("reg.paying", null);
@@ -635,7 +662,7 @@
       sheetH("credit_card", "Card"),
       el("div", { class: "reg-change none" }, el("small", { text: "Run this on the card reader" }), el("strong", { text: money(t) })),
       el("p", { class: "reg-hint", text: "Once the card goes through, record the sale." }),
-      el("button", { type: "button", class: "btn btn-go reg-wide reg-done", onclick: () => { const sale = record("card"); closeSheet(); toast(`Card sale recorded · ${money(t)}`, UNDO_MS, { label: "Undo", run: () => undo(sale) }); } }, icon("check"), "Paid, record the sale"),
+      el("button", { type: "button", class: "btn btn-go reg-wide reg-done", onclick: () => { const sale = record("card"); closeSheet(); toast(`${sandboxOn() ? "Sandbox card sale (not recorded)" : "Card sale recorded"} · ${money(t)}`, UNDO_MS, { label: "Undo", run: () => undo(sale) }); const big = bigTreeIn(sale.lines); if (big) vipAsk(big, sale); } }, icon("check"), "Paid, record the sale"),
       ghost("Back", closeSheet),
     ], "pad");
   }
@@ -644,16 +671,18 @@
   const timeOf = (iso) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   function todaySheet() {
     const day = lotDay(new Date().toISOString());
-    const rows = (getJ("reg.log") || []).filter((x) => lotDay(x.at) === day && !x.undone).reverse();
+    const rows = (getJ(LOGK()) || []).filter((x) => lotDay(x.at) === day && !x.undone).reverse();
     const sum = (f) => rows.filter(f).reduce((a, x) => a + x.total, 0);
     const stat = (label, value, sub) => el("div", { class: "reg-stat" }, el("small", { text: label }), el("strong", { text: value }), sub ? el("span", { text: sub }) : null);
     openSheet([
-      sheetH("receipt_long", "Today on this tablet"),
+      sheetH("receipt_long", sandboxOn() ? "Today in the sandbox" : "Today on this tablet"),
       el("div", { class: "reg-stats" }, stat("Total", money(sum(() => true)), `${rows.length} sale${rows.length === 1 ? "" : "s"}`), stat("Trees", String(rows.reduce((a, x) => a + (x.trees || 0), 0))), stat("Cash", money(sum((x) => x.pay === "cash"))), stat("Card", money(sum((x) => x.pay === "card")))),
       rows.length ? el("ul", { class: "reg-slist" }, rows.map((s) => el("li", { class: "reg-srow" },
         el("div", { class: "reg-srow-t" }, el("strong", { text: `${money(s.total)} ${s.pay}` }), el("span", { text: [timeOf(s.at), s.by, s.card ? `${cardText(s.card)}${s.card.test ? " (test)" : ""}` : ""].filter(Boolean).join(" · ") })),
         el("p", { class: "reg-srow-w", text: s.what })))) : el("p", { class: "reg-hint", text: "No sales on this tablet today." }),
-      el("p", { class: "reg-hint", text: "The full record is the tree lot app's Sales (leaders). A mistake is voided there; a card is refunded in the Stripe Dashboard > Payments." }),
+      sandboxOn() ? el("p", { class: "reg-hint", text: "Sandbox sales stay on this tablet. None of them are in the tree lot app's Sales." })
+        : el("p", { class: "reg-hint", text: "The full record is the tree lot app's Sales (leaders). A mistake is voided there; a card is refunded in the Stripe Dashboard > Payments." }),
+      sandboxOn() && rows.length ? el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => { setJ("reg.sbx.log", null); setJ("reg.sbx.vip", null); setJ("reg.sbx.last", null); last = null; closeSheet(); paint(); toast("Sandbox sales cleared."); } }, icon("delete"), "Clear the sandbox sales") : null,
       ghost("Close", closeSheet),
     ], "wide");
   }
@@ -684,6 +713,24 @@
     stripe = appStatus();
     const key = el("input", { type: "password", id: "reg-key", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: stripe.keySet ? "Saved. Paste a new key to replace it" : "rk_live_… or sk_test_…" });
     const newPin = el("input", { type: "password", id: "reg-newpin", inputmode: "numeric", maxlength: "4", autocomplete: "off", placeholder: stripe.pinSet ? "Leave blank to keep it" : "4 digits" });
+    const appPin = el("input", { type: "password", id: "reg-apppin", inputmode: "numeric", maxlength: "4", autocomplete: "off", placeholder: stripe.appPinSet ? "Set. Type a new one to change it" : "4 digits" });
+    const testKey = el("input", { type: "password", id: "reg-testkey", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: stripe.testKeySet ? "Saved. Paste a new one to replace it" : "rk_test_… or sk_test_…" });
+    const sbx = sandboxOn();
+    // Sandbox can't change mid sale: a sale or a card in flight belongs to the mode it started in.
+    const busy = cart.length || getJ("reg.paying");
+    const flip = () => {
+      if (busy) { err.textContent = "Finish or clear the sale on the register first."; err.hidden = false; return; }
+      if (native) {
+        reconnectAfter = true;
+        const r = fromApp(() => native.setSandbox(pin, !sbx), { ok: false, error: "The app didn't answer." });
+        if (!r.ok) reconnectAfter = false;
+        if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
+        stripe = appStatus();
+      } else setJ("reg.sandbox", !sbx);
+      cashier = null; setJ("reg.cashier", null);
+      last = getJ(LASTK());
+      closeSheet(); paint(); toast(sandboxOn() ? "Sandbox on. Nothing goes to the tree lot's records." : "Sandbox off. Sales are recorded again.", 4500);
+    };
     const err = el("p", { class: "reg-warn", role: "alert", hidden: true });
     openSheet([
       sheetH("settings", "Settings"),
@@ -691,10 +738,29 @@
       el("label", { class: "field" }, el("span", { text: "Stripe key" }), key),
       el("p", { class: "reg-hint", text: "Best: a restricted key (Stripe Dashboard > Developers > API keys > Create restricted key) with Terminal and PaymentIntents set to Write, nothing else. sk_test_ or rk_test_ is test mode." }),
       el("label", { class: "field" }, el("span", { text: stripe.pinSet ? "New settings PIN" : "Settings PIN (so only leaders change this)" }), newPin),
+      el("label", { class: "field" }, el("span", { text: stripe.appPinSet ? "App PIN (everyone types it to open the app)" : "App PIN: locks the app (optional)" }), appPin),
+      stripe.appPinSet ? el("button", { type: "button", id: "reg-apppin-off", class: "btn btn-ghost reg-wide", onclick: () => {
+        const r = fromApp(() => native.saveAppPin(pin, ""), { ok: false, error: "The app didn't answer." });
+        if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
+        stripe = appStatus(); closeSheet(); toast(r.message);
+      } }, icon("lock_open"), "Turn the app PIN off") : null,
+      el("div", { class: `reg-sbx-card${sbx ? " on" : ""}` },
+        el("div", { class: "reg-sbx-h" }, icon("bolt"), el("div", {}, el("strong", { text: `Sandbox ${sbx ? "is on" : "is off"}` }),
+          el("span", { text: "For testing and next season's changes. While it's on, sales and VIP sign-ups stay on this tablet and never reach the tree lot's records, and cards use the test key below (no real money)." }))),
+        el("label", { class: "field" }, el("span", { text: "Stripe test key for the sandbox" }), testKey),
+        stripe.pinSet || !native ? el("button", { type: "button", id: "reg-sbx-flip", class: `btn ${sbx ? "btn-go" : "btn-ghost"} reg-wide`, onclick: flip }, icon("bolt"), sbx ? "Turn sandbox off" : "Turn sandbox on") : el("p", { class: "reg-hint", text: "Save a settings PIN first." })),
       err,
       el("button", { type: "button", class: "btn btn-go reg-wide", onclick: () => {
         const r = fromApp(() => native.saveSettings(pin, key.value.trim(), newPin.value.trim()), { ok: false, error: "The app didn't answer." });
         if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
+        if (appPin.value.trim()) {
+          const a = fromApp(() => native.saveAppPin(newPin.value.trim() || pin, appPin.value.trim()), { ok: false, error: "The app didn't answer." });
+          if (!a.ok) { err.textContent = a.error; err.hidden = false; return; }
+        }
+        if (testKey.value.trim()) {
+          const t = fromApp(() => native.saveTestKey(newPin.value.trim() || pin, testKey.value.trim()), { ok: false, error: "The app didn't answer." });
+          if (!t.ok) { err.textContent = t.error; err.hidden = false; return; }
+        }
         stripe = appStatus(); closeSheet(); paint(); toast(r.message || "Saved");
         if (stripe.keySet && !readerReady() && !busyReader()) connectReader(!!getJ("reg.simulated"));
       } }, icon("check"), "Save"),
@@ -713,7 +779,7 @@
       native?.checkUpdate ? el("button", { type: "button", class: "reg-mrow", onclick: () => { if (!update?.available) { update = null; checkUpdate(); } updateSheet(); } }, icon("sync"), el("span", { text: update?.available ? `Update to ${update.version}` : "Check for updates" })) : null,
       el("button", { type: "button", class: "reg-mrow", onclick: howSheet }, icon("info"), el("span", { text: "How it works" })),
       el("button", { type: "button", class: "reg-mrow", onclick: settingsGate }, icon("settings"), el("span", { text: "Settings (leaders)" })),
-      el("p", { class: "reg-hint reg-ver", text: `${native ? `399 Trees ${info.version || ""}` : "In a browser"} · ${stripe.mode === "live" ? "Live payments" : stripe.mode === "test" ? "Test mode" : "No Stripe key"}` }),
+      el("p", { class: "reg-hint reg-ver", text: `${native ? `399 Trees ${info.version || ""}` : "In a browser"} · ${sandboxOn() ? "Sandbox: nothing is recorded" : stripe.mode === "live" ? "Live payments" : stripe.mode === "test" ? "Test mode" : "No Stripe key"}` }),
       ghost("Close", closeSheet),
     ]);
   }
@@ -732,12 +798,54 @@
       el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, "Got it")]);
   }
 
+  // ---------- the app lock ----------
+  const LOCK_IDLE_MS = 30 * 60e3, LOCK_AWAY_MS = 2 * 60e3;
+  let locked = false, lastTap = Date.now(), hiddenAt = 0, wrong = 0, waitUntil = 0;
+  const lockOn = () => !!(native && stripe.appPinSet);
+  function lock() {
+    // A card in progress is never covered: the cashier has to see the reader's prompts.
+    if (!lockOn() || locked || sheetLock || getJ("reg.paying")) return;
+    locked = true;
+    let pin = "";
+    const dots = el("div", { class: "reg-dots", "aria-hidden": "true" });
+    const msg = el("p", { class: "reg-warn", role: "alert", hidden: true });
+    const paintDots = () => dots.replaceChildren(...[0, 1, 2, 3].map((i) => el("i", { class: i < pin.length ? "on" : "" })));
+    const press = (k) => {
+      if (Date.now() < waitUntil) return;
+      if (k === "⌫") pin = pin.slice(0, -1); else if (k === "C") pin = ""; else if (pin.length < 4) pin += k;
+      paintDots();
+      if (pin.length < 4) return;
+      const p = pin; pin = ""; setTimeout(paintDots, 150);
+      if (native.checkAppPin(p)) { wrong = 0; locked = false; lastTap = Date.now(); scr.remove(); return; }
+      wrong += 1; buzz([40, 60, 40]);
+      if (wrong >= 5) { wrong = 0; waitUntil = Date.now() + 30e3; msg.textContent = "Too many tries. Wait 30 seconds."; setTimeout(() => { msg.textContent = "Type the PIN."; }, 30e3); }
+      else msg.textContent = "Wrong PIN.";
+      msg.hidden = false;
+    };
+    paintDots();
+    const scr = el("div", { id: "reg-lock", class: "reg-lock", role: "dialog", "aria-modal": "true", "aria-labelledby": "reg-lock-h" },
+      el("div", { class: "reg-lock-box" },
+        el("img", { src: "icons/favicon-64.png", alt: "", width: "56", height: "56" }),
+        el("h2", { id: "reg-lock-h", text: "399 Trees is locked" }),
+        el("p", { class: "reg-hint", text: "Type the app PIN to open it." }), dots, msg,
+        el("div", { class: "reg-keys" }, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0", "⌫"].map((k) => el("button", { type: "button", class: `reg-key${/[C⌫]/.test(k) ? " fn" : ""}`, "aria-label": k === "C" ? "Clear" : k === "⌫" ? "Delete" : k, onclick: () => press(k) }, k === "⌫" ? icon("backspace") : k)))));
+    if (dlg.open && !sheetLock) closeSheet();
+    document.body.append(scr);
+  }
+  addEventListener("pointerdown", () => { lastTap = Date.now(); }, true);
+  setInterval(() => { if (Date.now() - lastTap >= LOCK_IDLE_MS) lock(); }, 30e3);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") hiddenAt = Date.now();
+    else if (hiddenAt && Date.now() - hiddenAt >= LOCK_AWAY_MS) lock();
+  });
+
   // ---------- the page ----------
   function paint() {
     const root = $("#reg-root");
     const top = el("header", { class: "reg-top" },
       el("div", { class: "reg-brand" }, el("img", { src: "icons/favicon-64.png", alt: "", width: "32", height: "32" }), el("span", { text: "399 Trees" })),
-      stripe.mode === "test" ? el("span", { class: "reg-test", title: "Stripe test mode: no real money" }, "TEST", el("span", { class: "reg-test-m", text: " MODE" })) : null,
+      sandboxOn() ? el("span", { class: "reg-test reg-sbx-chip", title: "Sandbox: nothing is recorded" }, "SANDBOX")
+        : stripe.mode === "test" ? el("span", { class: "reg-test", title: "Stripe test mode: no real money" }, "TEST", el("span", { class: "reg-test-m", text: " MODE" })) : null,
       el("div", { class: "reg-top-r" },
         el("button", { type: "button", id: "reg-reader", class: "reg-chip", onclick: readerSheet, "aria-label": "Card reader" }),
         el("button", { type: "button", id: "reg-cashier", class: `reg-chip reg-cashier${!cashier ? " need" : cashierOn() === false ? " warn" : ""}`, onclick: () => cashierSheet(), "aria-label": "Change cashier" },
@@ -756,6 +864,7 @@
     const misc = inCart("Misc"), tip = inCart("Tip");
     const setupNote = native && !stripe.keySet ? el("p", { class: "reg-warn", text: "Cards are off until a leader adds the Stripe key: menu (top right) > Settings. Cash works now." }) : null;
     const catalog = el("section", { class: "reg-catalog", "aria-label": "Items" },
+      sandboxOn() ? el("p", { id: "reg-sbx-bar", class: "reg-sbx-bar", role: "status" }, icon("bolt"), el("span", { text: "Sandbox: sales, cards and VIPs stay on this tablet. Nothing goes to this season's records." })) : null,
       setupNote,
       el("div", { class: "reg-trees" }, TREES.map((t) => el("button", { type: "button", class: `reg-tree reg-tree-${t.toLowerCase()}`, onclick: () => priceSheet(t, true) },
         icon("park", "fill"), el("span", { text: t }),
@@ -794,6 +903,7 @@
     // Keep where each list was scrolled (Matt, Dec 6, 2026: "every time i choose an item to add
     // to the bill, the app immediately scrolls up to the top. it should not scroll at all").
     const keep = [".reg-catalog", ".reg-lines-wrap"].map((q) => [q, $(q)?.scrollTop || 0]);
+    document.body.classList.toggle("reg-sbx", sandboxOn());
     root.replaceChildren(top, el("main", { class: "reg-main" }, catalog, ticket));
     for (const [q, y] of keep) { const n = $(q); if (n && y) n.scrollTop = y; }
     paintReader();
@@ -825,9 +935,10 @@
 
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { flush(); loadOnLot(); } });
   // The tablet's Back button (MainActivity): closes an open sheet, except a card payment in progress.
-  window.__regBack = () => { if (!dlg.open) return false; if (!sheetLock) closeSheet(); return true; };
+  window.__regBack = () => { if (locked) return true; if (!dlg.open) return false; if (!sheetLock) closeSheet(); return true; };
 
   paint();
+  lock();
   loadItems();
   loadOnLot();
   flush();
@@ -838,5 +949,5 @@
   setInterval(loadItems, 30 * 60e3);
   checkUpdate();
   setInterval(checkUpdate, 6 * 3600e3);
-  window.__reg = { get state() { return { cart, cashier, reader, stripe, skus }; } };
+  window.__reg = { get state() { return { cart, cashier, reader, stripe, skus, sandbox: sandboxOn() }; } };
 })();
