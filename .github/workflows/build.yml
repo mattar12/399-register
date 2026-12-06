@@ -1,0 +1,43 @@
+# Builds the 399 Register APK on every push (Dec 6, 2026). The signing key comes from the
+# repository's secrets, so every build installs over the one before it. The APK is attached
+# to the run as an artifact and to a release tagged with the build number.
+name: Build 399 Register
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.4"
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.REGISTER_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/register.jks"; echo "REGISTER_KEYSTORE=$RUNNER_TEMP/register.jks" >> "$GITHUB_ENV"; fi
+      - name: Build
+        env:
+          REGISTER_KEYSTORE_PASSWORD: ${{ secrets.REGISTER_KEYSTORE_PASSWORD }}
+          REGISTER_KEY_ALIAS: ${{ secrets.REGISTER_KEY_ALIAS }}
+          REGISTER_KEY_PASSWORD: ${{ secrets.REGISTER_KEY_PASSWORD }}
+        run: gradle --no-daemon assembleRelease
+      - name: Name the APK
+        run: cp app/build/outputs/apk/release/app-release.apk "399-Register-1.0.${GITHUB_RUN_NUMBER}.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 399-Register-1.0.${{ github.run_number }}
+          path: 399-Register-*.apk
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v1.0.${GITHUB_RUN_NUMBER}" "399-Register-1.0.${GITHUB_RUN_NUMBER}.apk" --title "399 Register 1.0.${GITHUB_RUN_NUMBER}" --notes "Built from ${GITHUB_SHA::7}"

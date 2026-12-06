@@ -1,0 +1,72 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+// The build number from GitHub Actions (each push builds a new APK), so an update always
+// installs over the last one. Local builds are 1.
+val buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+
+android {
+    namespace = "org.troop399.register"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "org.troop399.register"
+        // Stripe Terminal needs Android 8 (API 26) or later. The SM-T290 runs Android 11.
+        minSdk = 26
+        targetSdk = 35
+        versionCode = buildNumber
+        versionName = "1.0.$buildNumber"
+        // The page the app opens. A new season keeps it unless the site moves.
+        buildConfigField("String", "REGISTER_URL", "\"https://399trees.netlify.app/register\"")
+        buildConfigField("String", "SITE_HOST", "\"399trees.netlify.app\"")
+    }
+
+    // The release key lives in GitHub secrets (see README.md); without it (a local build) the
+    // release build is signed with the debug key so it still installs for testing.
+    val ks = System.getenv("REGISTER_KEYSTORE")
+    signingConfigs {
+        if (ks != null && file(ks).exists()) {
+            create("release") {
+                storeFile = file(ks)
+                storePassword = System.getenv("REGISTER_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("REGISTER_KEY_ALIAS")
+                keyPassword = System.getenv("REGISTER_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // No shrinking: the page talks to the app through @JavascriptInterface methods,
+            // which R8 would rename, and the APK's size doesn't matter on one tablet.
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+    }
+
+    buildFeatures { buildConfig = true }
+    // The release build's lint pass would stop on the SDK's permission annotations; the app
+    // checks the permissions itself (MainActivity.hasPermissions) before any scan.
+    lint { abortOnError = false; checkReleaseBuilds = false }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }
+}
+
+dependencies {
+    val stripeTerminalVersion = "6.1.0"
+    implementation("com.stripe:stripeterminal-core:$stripeTerminalVersion")
+    implementation("com.stripe:stripeterminal-ktx:$stripeTerminalVersion")
+    implementation("androidx.appcompat:appcompat:1.6.1")
+    implementation("androidx.core:core-ktx:1.12.0")
+    implementation("androidx.activity:activity:1.9.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+}
