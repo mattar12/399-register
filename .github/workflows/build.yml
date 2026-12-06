@@ -1,7 +1,9 @@
-# Builds the 399 Register APK on every push (Dec 6, 2026). The signing key comes from the
+# Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+# Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
+# Builds the 399 Trees APK (first named 399 Register) on every push (Dec 6, 2026). The signing key comes from the
 # repository's secrets, so every build installs over the one before it. The APK is attached
 # to the run as an artifact and to a release tagged with the build number.
-name: Build 399 Register
+name: Build 399 Trees
 on:
   push:
     branches: [main]
@@ -32,12 +34,12 @@ jobs:
           REGISTER_KEY_PASSWORD: ${{ secrets.REGISTER_KEY_PASSWORD }}
         run: gradle --no-daemon assembleRelease
       - name: Name the APK
-        run: cp app/build/outputs/apk/release/app-release.apk "399-Register-1.0.${GITHUB_RUN_NUMBER}.apk"
+        run: cp app/build/outputs/apk/release/app-release.apk "399-Trees-1.0.${GITHUB_RUN_NUMBER}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: 399-Register-1.0.${{ github.run_number }}
-          path: 399-Register-*.apk
+          name: 399-Trees-1.0.${{ github.run_number }}
+          path: 399-Trees-*.apk
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v1.0.${GITHUB_RUN_NUMBER}" "399-Register-1.0.${GITHUB_RUN_NUMBER}.apk" --title "399 Register 1.0.${GITHUB_RUN_NUMBER}" --notes "Built from ${GITHUB_SHA::7}"
+        run: gh release create "v1.0.${GITHUB_RUN_NUMBER}" "399-Trees-1.0.${GITHUB_RUN_NUMBER}.apk" --title "399 Trees 1.0.${GITHUB_RUN_NUMBER}" --notes "Built from ${GITHUB_SHA::7}"

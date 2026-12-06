@@ -1,18 +1,28 @@
-# 399 Register
+<!-- Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+     Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved. -->
+# 399 Trees
 
 The Troop 399 tree lot's card register: a separate Android app for the Galaxy Tab A 8.0
-(SM-T290) with a Stripe Reader M2 over Bluetooth. Built Dec 6, 2026. **Nothing of it is on
-Netlify**, and the tree lot app (399trees.netlify.app) wasn't changed for it.
+(SM-T290) with a Stripe Reader M2 over Bluetooth. Built Dec 6, 2026 as "399 Register" and
+renamed **399 Trees** the same day (the folder, the GitHub repo mattar12/399-register and the
+Android package id org.troop399.register keep the old name: changing the package id would make
+it a different app that can't update the installed one). **Nothing of it is on Netlify.**
+
+Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved. Every code
+file carries that header; new files get it too.
 
 ## How it works
 
 - The register screen (`app/src/main/assets`: index.html, register.js, register.css) ships
   inside the APK, with a copy of the tree lot app's styles and fonts (base.css, fonts/) so it
   looks the same and opens with no internet.
-- It uses the tree lot site's existing public API, the same calls the phone's Sale Calculator
-  makes: **prices** (`/api/pos`, the timesheet's Pricing tab), **who's clocked in**
-  (`/api/clocked-in`, for the cashier picker) and **recording each sale** (`/api/sales`). Sales
-  show up in the tree lot app's Sales, the Sheet and the nightly email like any other.
+- It uses the tree lot site's public API: **prices and tree SKUs** (`/api/pos`: the
+  timesheet's Pricing tab, plus every tree size with its price range and tag color from the
+  price card), **who's clocked in** (`/api/clocked-in`, for the cashier picker), **recording
+  each sale** (`/api/sales`) and **adding a VIP** (`/api/vip`). Sales show up in the tree lot
+  app's Sales, the Sheet and the nightly email like any other. The site was changed once for
+  this app (v236, Dec 6, 2026, Matt's choice): the SKUs on /api/pos, and a tree in a sale can
+  name its size and tag, which the site then counts it by.
   (The app serves its screen at https://399trees.netlify.app/_register/ from the APK so those
   calls work; that address doesn't exist on the real site.)
 - **Cards**: the app holds the Stripe key and does everything itself (StripeApi.kt,
@@ -20,6 +30,16 @@ Netlify**, and the tree lot app (399trees.netlify.app) wasn't changed for it.
   sale only after Stripe says it's paid for the right amount. The card's brand and last 4 come
   from Stripe and are kept in the tablet's own log (menu > Today on this tablet).
 - **Cash** works with no internet: sales wait on the tablet and send later. Cards need Wi-Fi.
+- **Trees** (Dec 6, 2026): tap Fraser or Balsam, type the tag price, then the tablet asks "Yes,
+  pink tag?" for the size that price falls in. If the tag is a different color, tap that color
+  instead; the sale is counted as that size. The swatches on each tree button are its sizes.
+- **VIP list**: a paid sale with a tree 10 ft or taller (from the size) asks if the customer
+  wants to join the VIP tree list: show the QR code (the site's /join code, a copy in the app)
+  or type their name, cell and email. It's added to the site's VIP list as added by the cashier.
+- **Tip**: in Misc, typed like a Misc item, recorded as the item "Tip".
+- **Cashier**: adults only, picked from the adults clocked in.
+- **Portrait** (the tablet stood up) and phones: only the total, Card and Cash stay at the
+  bottom; tap the total to see and change the items. Landscape keeps the sale down the right.
 
 ## Setting up (each season, or a new tablet)
 
@@ -37,7 +57,7 @@ Netlify**, and the tree lot app (399trees.netlify.app) wasn't changed for it.
    reader**. The first connect may update the reader (a few minutes).
 6. Connect the tablet to the lot's Wi-Fi.
 
-Each sale: the cashier taps their name (only people clocked in are listed), adds trees and
+Each sale: the cashier taps their name (adults clocked in are listed), adds trees and
 items, then **Card** or **Cash**.
 
 **Refunds and mistakes**: a leader voids the sale in the tree lot app's Sales; a card is
@@ -49,7 +69,7 @@ The app updates itself from GitHub. When a newer build exists, a gold **Update**
 the top (it checks when the register opens and every 6 hours; menu > Check for updates checks
 now). Tap it, then **Update now** (it waits until no sale is open). Android shows its own
 **Install** screen: tap Install. The first time only, Android asks to allow installs from 399
-Register: turn on **Allow from this source** and it carries on. The Stripe key, PIN, cashier
+Trees: turn on **Allow from this source** and it carries on. The Stripe key, PIN, cashier
 and log stay. Android only accepts an update signed with the troop's key, so nothing else can
 install over the app.
 
@@ -78,6 +98,7 @@ secrets and the Stripe key only on the tablet. Never commit either.
 `tests/register.e2e.mjs` runs the register screen in a browser against the tree lot app's own
 test server (the "399 Tree Lot App" folder next to this one) with the app's bridge faked:
 cash, card with a decline and retry, cancel, an interrupted payment, first run settings and the
-PIN, and the layouts at 960 x 600, 600 x 960 and 375 px, light and dark. From this folder:
+PIN, updates, the tag check, the VIP question (QR and form), Tip, adult cashiers, no scroll jump,
+and the layouts at 960 x 600, 600 x 960 and 375 px, light and dark. From this folder:
 `TZ=America/Chicago node --test tests/register.e2e.mjs`. Screenshots go to tests/output/.
 The Kotlin side is checked by the GitHub build; the reader itself only on the tablet.

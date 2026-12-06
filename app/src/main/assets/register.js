@@ -1,4 +1,9 @@
-// 399 Register (Dec 6, 2026): the tree lot's tablet register, a separate Android app. Matt: "i
+// Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+// Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
+//
+// 399 Trees (Dec 6, 2026; first named 399 Register, renamed the same day, Matt: "i dont like
+// 'register'....make it something like 399 Trees"): the tree lot's tablet register, a separate
+// Android app. Matt: "i
 // have a 8' galaxy tablet sm-t290 that i want to make into a POS terminal for the tree lot. I
 // want to be able to actually charge customers cards with the tablet ... Model the PoS system
 // after the sales calculator that is already designed, but format improve it and make it fit
@@ -10,14 +15,31 @@
 // This page ships inside the APK (app/src/main/assets). MainActivity serves it at
 // https://399trees.netlify.app/_register/ from the APK, so its fetches to /api/... are the live
 // site's own public API, the same calls the phone's Sale Calculator makes:
-//   GET  /api/pos          the items and prices (the timesheet's Pricing tab)
+//   GET  /api/pos          the items and prices (the timesheet's Pricing tab), and every tree
+//                          SKU: size, price range, tag color (added to the site Dec 6, 2026)
 //   GET  /api/clocked-in   who's clocked in, for the cashier picker
 //   POST /api/sales        record a finished sale (needs the cashier clocked in), and Undo
-// Nothing on the site was changed for the register.
+// The site changed once for this app (Dec 6, 2026, Matt chose it): /api/pos lists the tree SKUs,
+// and a tree line in a sale may name its size and tag, which the site then counts it by.
 //
 // Same rules as the phone's Sale Calculator (pos.js on the site): trees are Fraser or Balsam
 // plus the tag price; everything else is one tap; long press takes one off; Misc is typed; no
 // tax; adding up records nothing; Clear is two taps; a sale is recorded only when it's paid.
+// Two more here (Matt, Dec 6, 2026):
+//   Tag check: "After entering the price for a tree, it should ask to confirm if it is the tag
+//   color that is expected based on that price range. If it is not, the user can select a new
+//   tag color." The SKU whose range holds the price (else the nearest, the site's own rule) is
+//   asked about; any other SKU of that kind can be picked instead. The line carries its size
+//   and tag, and the site takes the tree off that size's inventory.
+//   Tip (Matt, Dec 6, 2026: "we need to add a 'Tip' item also for when customers give us a tip"):
+//   a typed amount like Misc, recorded as the item "Tip".
+//   Cashier (same day: "the cashier can only be an adult. Choose from adults that are currently
+//   clocked in"): the picker lists adults only; a scout saved as cashier before is dropped.
+//   VIP list: "If a sale includes a tree 10ft+ (based on the sku), display a question asking if
+//   the customer would like to be added to our VIP tree list. If yes, offer the qr code, or the
+//   form to enter customer details." Asked once the sale is paid. The QR is the site's /join
+//   code (a copy ships in the APK so it shows with no Wi-Fi); the form posts the site's public
+//   /api/vip "add", the same as the VIP tab's Add a VIP, with the cashier as who added them.
 //
 // Card, through window.RegisterApp (ReaderBridge.kt): charge(sid, cents, summary) makes the
 // Stripe PaymentIntent on the tablet (the same sale id and amount always give the same one, so
@@ -67,11 +89,14 @@
 
   // ---------- state ----------
   let items = getJ("reg.items") || [];
-  let cart = Array.isArray(getJ("reg.cart")) ? getJ("reg.cart") : []; // { k: tree|item, name, each, qty }
+  // Every tree SKU from /api/pos: [{ kind, size, price, tag, low, high }] (kept for no Wi-Fi).
+  let skus = Array.isArray(getJ("reg.skus")) ? getJ("reg.skus") : [];
+  let cart = Array.isArray(getJ("reg.cart")) ? getJ("reg.cart") : []; // { k: tree|item, name, each, qty, size?, tag? }
   const saveCart = () => setJ("reg.cart", cart);
   const total = () => cart.reduce((a, x) => a + x.each * x.qty, 0);
   const count = () => cart.reduce((a, x) => a + x.qty, 0);
-  let cashier = getJ("reg.cashier"); // { name, role }
+  let cashier = getJ("reg.cashier"); // { name, role: "adult" }
+  if (cashier && cashier.role !== "adult") { cashier = null; setJ("reg.cashier", null); } // adults only (Dec 6, 2026)
   let onLot = getJ("reg.onlot") || null; // { adults: [{name}], scouts: [{name}], at }
   // The app's Stripe settings: { keySet, mode: test | live, pinSet }. Never the key.
   const appStatus = () => (native ? fromApp(() => native.status(), {}) : {});
@@ -97,12 +122,12 @@
   let sheetLock = false; // a card payment in progress can't be closed by tapping outside or Back
   let readerSheetOpen = false;
   function openSheet(kids, cls = "") {
-    readerSheetOpen = false; updateSheetOpen = false;
+    readerSheetOpen = false; updateSheetOpen = false; linesSheetOpen = false;
     body.replaceChildren(...kids.flat().filter(Boolean));
     dlg.className = `reg-sheet${cls ? ` ${cls}` : ""}`;
     if (!dlg.open) (dlg.showModal ? dlg.showModal() : dlg.setAttribute("open", ""));
   }
-  const closeSheet = () => { sheetLock = false; readerSheetOpen = false; updateSheetOpen = false; if (dlg.open) dlg.close(); };
+  const closeSheet = () => { sheetLock = false; readerSheetOpen = false; updateSheetOpen = false; linesSheetOpen = false; if (dlg.open) dlg.close(); };
   dlg.addEventListener("click", (e) => { if (e.target === dlg && !sheetLock) closeSheet(); });
   dlg.addEventListener("cancel", (e) => { if (sheetLock) e.preventDefault(); });
   const sheetH = (ic, text) => el("h2", { id: "reg-sheet-h", class: "reg-sheet-h", tabindex: "-1" }, ic ? icon(ic) : null, text);
@@ -120,7 +145,7 @@
 
   // ---------- the sale ----------
   function add(line) {
-    const same = cart.find((x) => x.k === line.k && x.name === line.name && x.each === line.each);
+    const same = cart.find((x) => x.k === line.k && x.name === line.name && x.each === line.each && (x.size || "") === (line.size || ""));
     if (same) same.qty += 1; else cart.push({ ...line, qty: 1 });
     saveCart(); paint(); buzz(12);
   }
@@ -154,7 +179,11 @@
     clearArmed = false; clearTimeout(clearTimer);
     cart = []; saveCart(); paint(); toast("Cleared. Nothing was recorded.");
   }
-  const summaryOf = (lines) => lines.map((x) => `${x.qty > 1 ? `${x.qty} x ` : ""}${x.name}${x.k === "tree" ? " tree" : ""}`).join(", ");
+  // "Fraser 10–11 ft tree" when the size is known, else "Fraser tree".
+  const lineName = (x) => (x.k === "tree" ? `${x.name}${x.size ? ` ${x.size}` : ""} tree` : x.name);
+  const summaryOf = (lines) => lines.map((x) => `${x.qty > 1 ? `${x.qty} x ` : ""}${lineName(x)}`).join(", ");
+  // What goes to the site for each line: the size and tag only on trees that have them.
+  const wire = ({ k, name, each, qty, size, tag }) => ({ k, name, each, qty, ...(k === "tree" && size ? { size } : {}), ...(k === "tree" && tag ? { tag } : {}) });
   const treeish = (c) => /accessor|^tree/i.test(c);
   function groups(list) {
     const by = new Map();
@@ -181,7 +210,7 @@
   }
   function record(pay, extra = {}, lines = cart, sid = newSid()) {
     const t = lines.reduce((a, x) => a + x.each * x.qty, 0);
-    const sale = { sid, at: new Date().toISOString(), lines: lines.map(({ k, name, each, qty }) => ({ k, name, each, qty })), total: t, pay, given: extra.given ?? null,
+    const sale = { sid, at: new Date().toISOString(), lines: lines.map(wire), total: t, pay, given: extra.given ?? null,
       by: cashier?.name || "", role: cashier?.role || "" };
     if (!queue().some((x) => x.sid === sale.sid)) setJ("reg.salesq", [...queue(), sale]);
     logSale(sale, extra.card || null);
@@ -226,8 +255,8 @@
     })().finally(() => { flushP = null; paintWaiting(); });
     return flushP;
   }
-  addEventListener("online", flush);
-  setInterval(flush, 60e3);
+  addEventListener("online", () => { flush(); sendVips(); });
+  setInterval(() => { flush(); sendVips(); }, 60e3);
   function waitingText() {
     const q = queue(), n = q.length;
     const slow = sendFailed || q.some((x) => Date.now() - Date.parse(x.at || "") >= 5000);
@@ -242,6 +271,7 @@
       const r = await fetch("/api/pos", { cache: "no-cache", credentials: "same-origin" });
       const d = await r.json();
       if (r.ok && Array.isArray(d.items)) { items = d.items; setJ("reg.items", items); listState = "ok"; } else if (!items.length) listState = "failed";
+      if (r.ok && Array.isArray(d.trees) && d.trees.length) { skus = d.trees; setJ("reg.skus", skus); }
     } catch { if (!items.length) listState = "failed"; }
     paint();
   }
@@ -252,7 +282,7 @@
     } catch {}
     paint();
   }
-  const cashierOn = () => !onLot || !cashier ? null : [...onLot.adults, ...onLot.scouts].some((p) => p.name === cashier.name);
+  const cashierOn = () => !onLot || !cashier ? null : onLot.adults.some((p) => p.name === cashier.name);
 
   // ---------- the card reader ----------
   // From the app: { type: "reader", status, battery, serial, simulated, progress, message }
@@ -288,7 +318,7 @@
   function readerSheet() {
     const busy = busyReader();
     const rows = [];
-    if (!native) rows.push(el("p", { class: "reg-hint", text: "This page is open in a browser, not the 399 Register app, so it can't run the card reader. Card sales are run on the reader by hand, then recorded here." }));
+    if (!native) rows.push(el("p", { class: "reg-hint", text: "This page is open in a browser, not the 399 Trees app, so it can't run the card reader. Card sales are run on the reader by hand, then recorded here." }));
     else {
       rows.push(el("div", { class: `reg-rstate ${readerReady() ? "ok" : busy ? "busy" : "off"}` },
         icon(busy ? "progress_activity" : "nfc", busy ? "spin" : ""),
@@ -328,7 +358,7 @@
       else rows.push(el("button", { type: "button", class: "btn btn-go reg-wide", onclick: () => { updateProgress = 0; updateSheet(); native.installUpdate(update.url); } }, icon("sync"), "Update now"));
     }
     if (note) rows.push(el("p", { class: "reg-warn", text: note }));
-    openSheet([sheetH("sync", "Update the register"), ...rows,
+    openSheet([sheetH("sync", "Update 399 Trees"), ...rows,
       update && !update.available ? el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => { update = null; updateSheet(); checkUpdate(); } }, icon("refresh"), "Check again") : null,
       ghost("Close", closeSheet)]);
     updateSheetOpen = true;
@@ -338,25 +368,160 @@
   function cashierSheet(then = null) {
     const pick = (p, role) => { cashier = { name: p.name, role }; setJ("reg.cashier", cashier); closeSheet(); paint(); toast(`Cashier: ${p.name}`); if (then) then(); };
     const list = (title, people, role) => people.length ? [el("h3", { class: "reg-h", text: title }), el("div", { class: "reg-people" }, people.map((p) => el("button", { type: "button", class: `reg-person${cashier?.name === p.name ? " on" : ""}`, onclick: () => pick(p, role) }, icon("person"), el("span", { text: p.name }))))] : [];
-    const a = onLot?.adults || [], s = onLot?.scouts || [];
+    // Adults only (Matt, Dec 6, 2026). Scouts can still ring up items; an adult is the cashier.
+    const a = onLot?.adults || [];
     openSheet([
-      sheetH("person", "Who's at the register?"),
-      a.length || s.length ? el("p", { class: "reg-hint", text: "Tap your name. Only people clocked in are listed." }) : el("p", { class: "reg-warn", text: onLot ? "Nobody is clocked in. Clock in on your phone, then Refresh." : "Couldn't load who's clocked in. Check the Wi-Fi, then Refresh." }),
-      ...list("Adults", a, "adult"), ...list("Scouts", s, "youth"),
+      sheetH("person", "Who's the cashier?"),
+      a.length ? el("p", { class: "reg-hint", text: "Tap your name. The cashier is an adult who's clocked in." }) : el("p", { class: "reg-warn", text: onLot ? "No adult is clocked in. Clock in on your phone, then Refresh." : "Couldn't load who's clocked in. Check the Wi-Fi, then Refresh." }),
+      ...list("Adults clocked in", a, "adult"),
       el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: async (e) => { e.currentTarget.disabled = true; await loadOnLot(); cashierSheet(then); } }, icon("refresh"), "Refresh"),
       ghost("Cancel", closeSheet),
     ], "wide");
   }
   const needCashier = (go) => { if (!cashier) { cashierSheet(go); return true; } return false; };
 
+  // ---------- tags and SKUs ----------
+  // Tag colors as the site draws them (app.js tagSwatch): the --tag-* tokens from base.css;
+  // two colors split corner to corner; "chk" (checked) is a checkerboard.
+  const TAG_HEX = Object.fromEntries(["yellow", "green", "white", "orange", "pink", "purple", "blue", "red", "black", "brown", "gray"].map((c) => [c, `var(--tag-${c})`]).concat([["grey", "var(--tag-gray)"]]));
+  function tagSwatch(tag) {
+    const t = String(tag || "").toLowerCase();
+    const cols = (t.match(/[a-z]+/g) || []).map((w) => TAG_HEX[w]).filter(Boolean);
+    if (!cols.length) return "transparent";
+    return /chk|check/.test(t) ? `repeating-conic-gradient(${cols[0]} 0 25%, ${cols[1] || "var(--tag-white)"} 0 50%) 50% / 12px 12px`
+      : cols.length > 1 ? `linear-gradient(135deg, ${cols[0]} 50%, ${cols[1]} 50%)` : cols[0];
+  }
+  const tagWords = (tag) => String(tag || "").replace(/\bchk\b/i, "checked").replace(/\//g, " and ");
+  const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+  const swatch = (tag, cls = "") => el("i", { class: `reg-sw${cls ? ` ${cls}` : ""}`, "aria-hidden": "true", style: `background:${tagSwatch(tag)}` });
+  const skusOf = (kind) => skus.filter((x) => x.kind === kind);
+  // The SKU a tag price points to: the range that holds it, else the nearest (the site's own
+  // rule, inventory.mjs treeSize), so the tablet asks about the size the site would pick.
+  function skuFor(kind, dollars) {
+    let best = null;
+    for (const x of skusOf(kind)) {
+      const off = dollars < x.low ? x.low - dollars : dollars > x.high ? dollars - x.high : 0;
+      if (!best || off < best.off) best = { sku: x, off };
+    }
+    return best;
+  }
+  // 10 ft and up, read from the SKU's size ("10–11 ft", "10–12 ft"): these buyers get the VIP question.
+  const bigSize = (size) => Number(String(size || "").match(/\d+/)?.[0] || 0) >= 10;
+  const rangeText = (x) => (x.low === x.high ? money(x.low * 100) : `${money(x.low * 100)}–${x.high}`);
+
   // ---------- tree, misc ----------
   function priceSheet(kind, isTree) {
     let dollars = 0;
     const shown = el("p", { class: "reg-amt", "aria-live": "polite", text: "$0" });
-    const label = isTree ? `${kind} tree` : "Misc item";
-    const go = el("button", { type: "button", class: "btn btn-go reg-wide reg-add", disabled: true, onclick: () => { add({ k: isTree ? "tree" : "item", name: isTree ? kind : "Misc", each: dollars * 100 }); closeSheet(); toast(`${label}, ${money(dollars * 100)}, added`); } }, `Add ${label}`);
-    const pad = keypad((d) => { dollars = d; shown.textContent = money(d * 100); go.disabled = !d; go.textContent = d ? `Add ${label}, ${money(d * 100)}` : `Add ${label}`; }, 2000);
-    openSheet([sheetH(isTree ? "park" : "edit", isTree ? `${kind} tree: price on the tag` : "Misc item: type its price"), shown, pad, go, ghost("Cancel", closeSheet)], "pad");
+    // Typed items: Misc ("Misc item") and Tip.
+    const label = isTree ? `${kind} tree` : kind === "Tip" ? "Tip" : "Misc item";
+    const addPlain = () => { add({ k: isTree ? "tree" : "item", name: isTree ? kind : kind, each: dollars * 100 }); closeSheet(); toast(`${label}, ${money(dollars * 100)}, added`); };
+    // A tree goes on to the tag check when the SKUs are here; without them (never loaded) it's
+    // added by price alone and the site sorts it, as before.
+    const next = isTree && skusOf(kind).length;
+    const nextText = (d) => (next ? (d ? `Next: check the tag · ${money(d * 100)}` : "Next: check the tag") : d ? `Add ${label}, ${money(d * 100)}` : `Add ${label}`);
+    const go = el("button", { type: "button", class: "btn btn-go reg-wide reg-add", disabled: true, onclick: () => (next ? tagSheet(kind, dollars) : addPlain()) }, nextText(0));
+    const pad = keypad((d) => { dollars = d; shown.textContent = money(d * 100); go.disabled = !d; go.textContent = nextText(d); }, 2000);
+    openSheet([sheetH(isTree ? "park" : kind === "Tip" ? "payments" : "edit", isTree ? `${kind} tree: price on the tag` : kind === "Tip" ? "Tip: type the amount" : "Misc item: type its price"), shown, pad, go, ghost("Cancel", closeSheet)], "pad");
+  }
+  // Is it the tag the price says? Yes adds it; any other tag of this kind can be picked instead.
+  function tagSheet(kind, dollars) {
+    const hit = skuFor(kind, dollars);
+    const want = hit.sku;
+    const addSku = (x) => {
+      add({ k: "tree", name: kind, each: dollars * 100, size: x.size, tag: x.tag });
+      closeSheet();
+      toast(`${kind} ${x.size}, ${tagWords(x.tag)} tag, ${money(dollars * 100)}, added`);
+    };
+    const others = skusOf(kind).filter((x) => x !== want);
+    openSheet([
+      sheetH("sell", `${kind} tree · ${money(dollars * 100)}`),
+      el("p", { class: "reg-hint", text: hit.off ? `${money(dollars * 100)} is outside every ${kind} price range. The nearest is this one:` : "Check the tag on the tree. Is it this color?" }),
+      el("button", { type: "button", id: "reg-tag-yes", class: "reg-tagyes", onclick: () => addSku(want) },
+        swatch(want.tag, "big"),
+        el("span", { class: "reg-tagyes-t" }, el("strong", { text: `Yes, ${tagWords(want.tag)} tag` }), el("small", { text: `${kind} ${want.size} · ${rangeText(want)}` }))),
+      others.length ? el("h3", { class: "reg-h", text: "No, the tag is" }) : null,
+      others.length ? el("div", { class: "reg-tags" }, others.map((x) => el("button", { type: "button", class: "reg-tag", onclick: () => addSku(x), "aria-label": `${tagWords(x.tag)} tag, ${kind} ${x.size}` },
+        swatch(x.tag), el("span", {}, el("strong", { text: cap(tagWords(x.tag)) }), el("small", { text: `${x.size} · ${rangeText(x)}` }))))) : null,
+      el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => priceSheet(kind, true) }, icon("arrow_back"), "Change the price"),
+    ], "wide");
+  }
+
+  // ---------- VIP list (10 ft and up) ----------
+  // Asked after a paid sale with a 10 ft+ tree. Nothing here holds up the next sale: No thanks
+  // closes it, and a form with no Wi-Fi waits in reg.vipq and sends with the sales.
+  const bigTreeIn = (lines) => lines.find((x) => x.k === "tree" && bigSize(x.size)) || null;
+  const vipBlock = (tree) => el("div", { class: "reg-vip", id: "reg-vip" },
+    el("div", { class: "reg-vip-h" }, icon("star", "fill"), el("div", {}, el("strong", { text: "Join our VIP tree list?" }),
+      el("span", { text: `They bought a ${tree.name} ${tree.size}. Ask if they'd like to be on it.` }))),
+    el("div", { class: "reg-vip-b" },
+      el("button", { type: "button", class: "btn btn-go", onclick: () => vipQr(tree) }, icon("qr_code_2"), "Show the QR code"),
+      el("button", { type: "button", class: "btn btn-ghost", onclick: () => vipForm(tree) }, icon("edit"), "Type their details")),
+    el("button", { type: "button", class: "reg-vip-no", onclick: closeSheet }, "No thanks"));
+  // After a cash sale the sheet covers the Undo toast, so the sheet carries its own Undo for
+  // the same five seconds.
+  function vipAsk(tree, sale = null) {
+    const undoBtn = sale ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => { closeSheet(); undo(sale); } }, icon("undo"), "Undo") : null;
+    if (undoBtn) setTimeout(() => undoBtn.remove(), UNDO_MS);
+    openSheet([sheetH("star", "VIP tree list"),
+      sale ? el("p", { class: "reg-vip-done" }, el("span", { text: `Cash sale recorded · ${money(sale.total)}` }), undoBtn) : null,
+      vipBlock(tree)], "wide");
+  }
+  function vipQr(tree) {
+    openSheet([
+      sheetH("qr_code_2", "Scan to join the VIP list"),
+      el("div", { class: "reg-qr" }, el("img", { src: "join-qr.svg", alt: "QR code for the VIP list sign-up page" })),
+      el("p", { class: "reg-hint reg-c", text: "Point the phone's camera at the code. It opens a short form on their phone." }),
+      el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => vipForm(tree) }, icon("edit"), "Type their details instead"),
+      el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, icon("check"), "Done"),
+    ], "qr");
+  }
+  const vipQueue = () => (Array.isArray(getJ("reg.vipq")) ? getJ("reg.vipq") : []);
+  const okCell = (v) => String(v || "").replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "").length === 10;
+  // The site's form choices (vip.mjs TREE_SIZES); a size it doesn't list goes in the note.
+  const VIP_SIZES = ["8–9 ft", "9–10 ft", "10–11 ft", "11–12 ft"];
+  function vipForm(tree) {
+    const draft = getJ("reg.vipdraft") || {};
+    const f = (id, label, attrs) => {
+      const input = el("input", { id: `reg-vip-${id}`, autocomplete: "off", ...attrs, value: draft[id] || "" });
+      input.addEventListener("input", () => { draft[id] = input.value; setJ("reg.vipdraft", draft); });
+      return [el("label", { class: "field", for: `reg-vip-${id}` }, el("span", { text: label }), input), input];
+    };
+    const [nameL, name] = f("name", "Name", { type: "text", autocapitalize: "words" });
+    const [cellL, cell] = f("phone", "Cell phone", { type: "tel", inputmode: "tel" });
+    const [mailL, mail] = f("email", "Email (optional)", { type: "email", inputmode: "email", autocapitalize: "off" });
+    const err = el("p", { class: "reg-warn", role: "alert", hidden: true });
+    const save = el("button", { type: "button", class: "btn btn-go reg-wide", onclick: () => {
+      const bad = (text, input) => { err.textContent = text; err.hidden = false; input?.focus(); };
+      if (name.value.trim().length < 2) return bad("Type their name.", name);
+      if (!okCell(cell.value)) return bad("Type a 10 digit cell number.", cell);
+      if (mail.value.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail.value.trim())) return bad("That email doesn't look right.", mail);
+      const sized = VIP_SIZES.includes(tree.size);
+      setJ("reg.vipq", [...vipQueue(), { action: "add", sid: newSid(), name: name.value.trim(), phone: cell.value.trim(), email: mail.value.trim(), type: tree.name, size: sized ? tree.size : "", count: "1",
+        notes: `Bought a ${tree.name} ${tree.size} on ${new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "numeric" })} at the tablet.`, by: cashier?.name || "399 Trees tablet" }]);
+      setJ("reg.vipdraft", null);
+      closeSheet(); toast(`${name.value.trim().split(" ")[0]} is on the VIP list.`); sendVips();
+    } }, icon("check"), "Add to the VIP list");
+    openSheet([sheetH("star", "Add to the VIP list"),
+      el("p", { class: "reg-hint", text: `Usual tree: ${tree.name} ${tree.size}. Adding as ${cashier?.name || "this tablet"}.` }),
+      nameL, cellL, mailL, err, save,
+      el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => vipQr(tree) }, icon("qr_code_2"), "Show the QR code instead"),
+      ghost("Cancel", closeSheet)], "pad");
+    setTimeout(() => name.focus(), 50);
+  }
+  let vipP = null;
+  function sendVips() {
+    if (vipP) return vipP;
+    vipP = (async () => {
+      for (const v of vipQueue()) {
+        let r;
+        try { r = await api("/api/vip", v); } catch { break; }
+        // No internet or the site busy (429, 5xx): kept for the next try. A 400 can't get better.
+        if (!r.ok && r.status !== 400) break;
+        setJ("reg.vipq", vipQueue().filter((x) => x.sid !== v.sid));
+      }
+    })().finally(() => { vipP = null; });
+    return vipP;
   }
 
   // ---------- cash ----------
@@ -384,7 +549,8 @@
       el("div", { class: `reg-change${due ? "" : " none"}` }, el("small", { text: due ? "Change due" : "No change" }), el("strong", { id: "reg-change", text: money(due) })),
       el("button", { type: "button", class: "btn btn-go reg-wide reg-done", onclick: () => {
         const sale = record("cash", { given }); closeSheet(); buzz([15, 60, 15]);
-        toast(`Cash sale recorded · ${money(t)}`, UNDO_MS, { label: "Undo", run: () => undo(sale) });
+        const big = bigTreeIn(sale.lines);
+        if (big) vipAsk(big, sale); else toast(`Cash sale recorded · ${money(t)}`, UNDO_MS, { label: "Undo", run: () => undo(sale) });
       } }, icon("check"), "Done, record the sale"),
       ghost("Back", cashSheet),
     ], "pad");
@@ -402,7 +568,7 @@
   }
   // reg.paying: { sid, total, lines, pi? } from the tap on Card until it's recorded or canceled.
   function charge(again = null) {
-    const lines = again?.lines || cart.map(({ k, name, each, qty }) => ({ k, name, each, qty }));
+    const lines = again?.lines || cart.map(wire);
     const t = lines.reduce((a, x) => a + x.each * x.qty, 0);
     const pay = again || { sid: newSid(), total: t, lines, at: new Date().toISOString() };
     setJ("reg.paying", pay);
@@ -437,13 +603,15 @@
   function cardDone(pay, e) {
     const card = { pi: e.pi || pay.pi, brand: e.brand || "", last4: e.last4 || "", ...(stripe.mode === "test" ? { test: true } : {}) };
     const sale = record("card", { card }, pay.lines, pay.sid);
-    if (cart.length && JSON.stringify(cart.map(({ k, name, each, qty }) => ({ k, name, each, qty }))) === JSON.stringify(pay.lines)) { cart = []; saveCart(); }
+    if (cart.length && JSON.stringify(cart.map(wire)) === JSON.stringify(pay.lines)) { cart = []; saveCart(); }
     setJ("reg.paying", null);
     buzz([15, 60, 15]);
+    const big = bigTreeIn(sale.lines);
     openSheet([sheetH("check_circle", "Approved"), el("div", { class: "reg-pay" }, el("div", { class: "reg-pay-art ok" }, icon("check_circle", "fill")), el("strong", { class: "reg-pay-amt", text: money(sale.total) }), el("p", { class: "reg-pay-msg", text: `${cardText(card)}. Sale recorded. Hand back the card.` })),
-      el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, icon("add"), "Next sale")], "pay");
+      big ? vipBlock(big) : el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, icon("add"), "Next sale")], big ? "pay wide" : "pay");
     paint();
-    setTimeout(() => { if (dlg.open && $("#reg-sheet-h")?.textContent.includes("Approved")) closeSheet(); }, 4000);
+    // Closes by itself for the next customer, except while the VIP question is up.
+    if (!big) setTimeout(() => { if (dlg.open && $("#reg-sheet-h")?.textContent.includes("Approved")) closeSheet(); }, 4000);
   }
   // The app closed during a card payment: Stripe says what happened.
   function resumePaying() {
@@ -507,10 +675,10 @@
       ghost("Cancel", closeSheet)], "pad");
   }
   function settingsGate() {
-    if (!native) return toast("Settings are in the 399 Register app.");
+    if (!native) return toast("Settings are in the 399 Trees app.");
     stripe = appStatus();
     if (!stripe.pinSet) return settingsSheet("");
-    pinPad("Settings PIN", "Type the register's settings PIN.", (p) => { if (!native.checkPin(p)) return "Wrong PIN."; settingsSheet(p); return ""; });
+    pinPad("Settings PIN", "Type the tablet's settings PIN.", (p) => { if (!native.checkPin(p)) return "Wrong PIN."; settingsSheet(p); return ""; });
   }
   function settingsSheet(pin) {
     stripe = appStatus();
@@ -518,7 +686,7 @@
     const newPin = el("input", { type: "password", id: "reg-newpin", inputmode: "numeric", maxlength: "4", autocomplete: "off", placeholder: stripe.pinSet ? "Leave blank to keep it" : "4 digits" });
     const err = el("p", { class: "reg-warn", role: "alert", hidden: true });
     openSheet([
-      sheetH("settings", "Register settings"),
+      sheetH("settings", "Settings"),
       el("p", { class: "reg-hint", text: `${stripe.keySet ? `Stripe key saved (${stripe.mode === "live" ? "live: real cards" : "test mode"}).` : "No Stripe key yet."} The key stays in this app on this tablet; it isn't shown again.` }),
       el("label", { class: "field" }, el("span", { text: "Stripe key" }), key),
       el("p", { class: "reg-hint", text: "Best: a restricted key (Stripe Dashboard > Developers > API keys > Create restricted key) with Terminal and PaymentIntents set to Write, nothing else. sk_test_ or rk_test_ is test mode." }),
@@ -537,7 +705,7 @@
   function menuSheet() {
     const info = native ? fromApp(() => native.info(), {}) : {};
     openSheet([
-      sheetH("more_vert", "Register"),
+      sheetH("more_vert", "399 Trees"),
       el("button", { type: "button", class: "reg-mrow", onclick: todaySheet }, icon("receipt_long"), el("span", { text: "Today on this tablet" })),
       el("button", { type: "button", class: "reg-mrow", onclick: readerSheet }, icon("nfc"), el("span", { text: "Card reader" })),
       el("button", { type: "button", class: "reg-mrow", onclick: () => cashierSheet() }, icon("person"), el("span", { text: "Change cashier" })),
@@ -545,7 +713,7 @@
       native?.checkUpdate ? el("button", { type: "button", class: "reg-mrow", onclick: () => { if (!update?.available) { update = null; checkUpdate(); } updateSheet(); } }, icon("sync"), el("span", { text: update?.available ? `Update to ${update.version}` : "Check for updates" })) : null,
       el("button", { type: "button", class: "reg-mrow", onclick: howSheet }, icon("info"), el("span", { text: "How it works" })),
       el("button", { type: "button", class: "reg-mrow", onclick: settingsGate }, icon("settings"), el("span", { text: "Settings (leaders)" })),
-      el("p", { class: "reg-hint reg-ver", text: `${native ? `399 Register ${info.version || ""}` : "In a browser"} · ${stripe.mode === "live" ? "Live payments" : stripe.mode === "test" ? "Test mode" : "No Stripe key"}` }),
+      el("p", { class: "reg-hint reg-ver", text: `${native ? `399 Trees ${info.version || ""}` : "In a browser"} · ${stripe.mode === "live" ? "Live payments" : stripe.mode === "test" ? "Test mode" : "No Stripe key"}` }),
       ghost("Close", closeSheet),
     ]);
   }
@@ -553,8 +721,9 @@
     const row = (ic, title, text) => el("li", { class: "reg-how-row" }, el("span", { class: "reg-how-ic", "aria-hidden": "true" }, icon(ic)), el("div", {}, el("strong", { text: title }), el("span", { text })));
     openSheet([sheetH("info", "How it works"),
       el("ul", { class: "reg-how" },
-        row("person", "Cashier", "Tap the name at the top and pick yourself. Only people clocked in are listed."),
-        row("park", "Trees", "Tap Fraser or Balsam, type the price on the tag, then Add."),
+        row("person", "Cashier", "Tap the name at the top and pick yourself. The cashier is an adult who's clocked in."),
+        row("park", "Trees", "Tap Fraser or Balsam and type the price on the tag. Then check the tag color: tap Yes, or the color the tag really is."),
+        row("star", "VIP list", "A tree 10 ft or taller asks if they want to join the VIP list. Show the QR code or type their details."),
         row("touch_app", "Everything else", "Tap to add one. Press and hold to take one off."),
         row("credit_card", "Card", "Tap Card. The customer taps, inserts or swipes on the reader. The sale records itself when the card is approved."),
         row("payments", "Cash", "Pick what they handed you. It shows the change. Then Done."),
@@ -567,7 +736,7 @@
   function paint() {
     const root = $("#reg-root");
     const top = el("header", { class: "reg-top" },
-      el("div", { class: "reg-brand" }, el("img", { src: "icons/favicon-64.png", alt: "", width: "32", height: "32" }), el("span", { text: "399 Register" })),
+      el("div", { class: "reg-brand" }, el("img", { src: "icons/favicon-64.png", alt: "", width: "32", height: "32" }), el("span", { text: "399 Trees" })),
       stripe.mode === "test" ? el("span", { class: "reg-test", title: "Stripe test mode: no real money" }, "TEST", el("span", { class: "reg-test-m", text: " MODE" })) : null,
       el("div", { class: "reg-top-r" },
         el("button", { type: "button", id: "reg-reader", class: "reg-chip", onclick: readerSheet, "aria-label": "Card reader" }),
@@ -584,40 +753,74 @@
         el("span", { class: "reg-item-n", text: x.name }), el("span", { class: "reg-item-p", text: money(cents(x.price)) }),
         n ? el("span", { class: "reg-item-q", "aria-hidden": "true", text: `×${n}` }) : null), () => takeOne(x.name));
     };
-    const misc = inCart("Misc");
+    const misc = inCart("Misc"), tip = inCart("Tip");
     const setupNote = native && !stripe.keySet ? el("p", { class: "reg-warn", text: "Cards are off until a leader adds the Stripe key: menu (top right) > Settings. Cash works now." }) : null;
     const catalog = el("section", { class: "reg-catalog", "aria-label": "Items" },
       setupNote,
       el("div", { class: "reg-trees" }, TREES.map((t) => el("button", { type: "button", class: `reg-tree reg-tree-${t.toLowerCase()}`, onclick: () => priceSheet(t, true) },
-        icon("park", "fill"), el("span", { text: t }), treeN(t) ? el("span", { class: "reg-item-q", text: `×${treeN(t)}` }) : null))),
+        icon("park", "fill"), el("span", { text: t }),
+        // Each of this kind's SKUs as a tag swatch, so the cashier sees every size is covered.
+        skusOf(t).length ? el("span", { class: "reg-tree-tags", "aria-hidden": "true" }, skusOf(t).map((x) => swatch(x.tag, "sm"))) : null,
+        treeN(t) ? el("span", { class: "reg-item-q", text: `×${treeN(t)}` }) : null))),
       groups(items).map((g) => el("div", { class: "reg-sec" }, el("h2", { class: "reg-h", text: g.name }), el("div", { class: "reg-items" }, g.items.map(btn)))),
       !items.length ? el("p", { class: "reg-hint", text: listState === "loading" ? "Loading prices…" : listState === "failed" ? "Couldn't load the prices. Check the Wi-Fi, then menu > Refresh." : "No other items have prices yet." }) : null,
       el("div", { class: "reg-sec" }, el("h2", { class: "reg-h", text: "Misc" }), el("div", { class: "reg-items" },
         longPress(el("button", { type: "button", class: `reg-item reg-misc${misc ? " in" : ""}`, onclick: () => { if (!justPressed()) priceSheet("Misc", false); } },
-          el("span", { class: "reg-item-n", text: "Misc item" }), el("span", { class: "reg-item-p" }, icon("edit"), "Type price"), misc ? el("span", { class: "reg-item-q", "aria-hidden": "true", text: `×${misc}` }) : null), () => takeOne("Misc", "Misc item")))));
+          el("span", { class: "reg-item-n", text: "Misc item" }), el("span", { class: "reg-item-p" }, icon("edit"), "Type price"), misc ? el("span", { class: "reg-item-q", "aria-hidden": "true", text: `×${misc}` }) : null), () => takeOne("Misc", "Misc item")),
+        longPress(el("button", { type: "button", id: "reg-tip", class: `reg-item reg-misc${tip ? " in" : ""}`, onclick: () => { if (!justPressed()) priceSheet("Tip", false); } },
+          el("span", { class: "reg-item-n", text: "Tip" }), el("span", { class: "reg-item-p" }, icon("edit"), "Type amount"), tip ? el("span", { class: "reg-item-q", "aria-hidden": "true", text: `×${tip}` }) : null), () => takeOne("Tip")))));
 
     const t = total();
+    // Portrait and phones (Matt, Dec 6, 2026: the sale at the bottom "takes up too much screen
+    // space ... covers up alot of the items"): only the total, Card and Cash stay at the bottom;
+    // the lines open in a sheet from the total (reg-sum). Landscape keeps the full side column.
+    const sum = el("button", { type: "button", id: "reg-sum", class: `reg-sum${cart.length ? "" : " empty"}`, disabled: !cart.length, onclick: linesSheet, "aria-label": cart.length ? `This sale: ${count()} item${count() === 1 ? "" : "s"}, ${money(t)}. Show the items` : "No items yet" },
+      el("span", { class: "reg-sum-l" }, el("small", { text: cart.length ? `${count()} item${count() === 1 ? "" : "s"}` : "No items yet" }), cart.length ? el("span", { class: "reg-sum-v" }, icon("receipt_long"), "View") : null),
+      el("strong", { text: money(t) }));
     const ticket = el("section", { class: "reg-ticket", "aria-labelledby": "reg-sale-h" },
       el("div", { class: "reg-ticket-top" }, el("h2", { id: "reg-sale-h", text: "This sale" }),
         cart.length ? el("button", { type: "button", class: `reg-clear${clearArmed ? " armed" : ""}`, onclick: clearSale }, clearArmed ? "Tap again to clear" : "Clear") : null),
       el("div", { class: "reg-lines-wrap" },
-        cart.length ? el("ul", { class: "reg-lines" }, cart.map((x, i) => el("li", { class: "reg-line" },
-          el("div", { class: "reg-line-n" }, el("strong", { text: x.k === "tree" ? `${x.name} tree` : x.name }), el("small", { text: x.qty > 1 ? `${x.qty} × ${money(x.each)}` : money(x.each) })),
-          el("div", { class: "reg-qty" },
-            el("button", { type: "button", class: "reg-qbtn", "aria-label": x.qty > 1 ? `One less ${x.name}` : `Remove ${x.name}`, onclick: () => setQty(i, x.qty - 1) }, icon(x.qty > 1 ? "remove" : "delete")),
-            el("span", { class: "reg-q", text: String(x.qty) }),
-            el("button", { type: "button", class: "reg-qbtn", "aria-label": `One more ${x.name}`, onclick: () => setQty(i, x.qty + 1) }, icon("add"))),
-          el("span", { class: "reg-line-t", text: money(x.each * x.qty) }))))
+        cart.length ? linesList()
           : el("div", { class: "reg-empty" }, icon("calculate"), el("p", { text: "Tap a tree or an item to start a sale." }),
             last ? el("p", { class: "reg-last", text: `Last sale ${money(last.total)} · ${last.pay}${last.undone ? " · undone" : ""}` }) : null)),
       el("p", { id: "reg-waiting", class: "reg-waiting", role: "status", hidden: !waitingText(), text: waitingText() }),
+      sum,
       el("div", { class: "reg-total" }, el("span", { text: cart.length ? `${count()} item${count() === 1 ? "" : "s"}` : "Total" }), el("strong", { id: "reg-total", text: money(t) })),
       cart.length ? el("p", { class: "reg-rec-note", text: "Recorded when it's paid." }) : null,
       el("div", { class: "reg-pay-btns" },
         el("button", { type: "button", class: "btn reg-card", disabled: !t, onclick: cardStart }, icon("credit_card"), el("span", { text: "Card" })),
         el("button", { type: "button", class: "btn reg-cash", disabled: !t, onclick: cashSheet }, icon("payments"), el("span", { text: "Cash" }))));
+    // Keep where each list was scrolled (Matt, Dec 6, 2026: "every time i choose an item to add
+    // to the bill, the app immediately scrolls up to the top. it should not scroll at all").
+    const keep = [".reg-catalog", ".reg-lines-wrap"].map((q) => [q, $(q)?.scrollTop || 0]);
     root.replaceChildren(top, el("main", { class: "reg-main" }, catalog, ticket));
+    for (const [q, y] of keep) { const n = $(q); if (n && y) n.scrollTop = y; }
     paintReader();
+    if (linesSheetOpen) { if (cart.length) linesSheet(); else closeSheet(); }
+  }
+  const linesList = () => el("ul", { class: "reg-lines" }, cart.map((x, i) => el("li", { class: "reg-line" },
+    el("div", { class: "reg-line-n" }, el("strong", {}, x.tag ? swatch(x.tag) : null, lineName(x)), el("small", { text: [x.tag ? `${tagWords(x.tag)} tag` : "", x.qty > 1 ? `${x.qty} × ${money(x.each)}` : money(x.each)].filter(Boolean).join(" · ") })),
+    el("div", { class: "reg-qty" },
+      el("button", { type: "button", class: "reg-qbtn", "aria-label": x.qty > 1 ? `One less ${x.name}` : `Remove ${x.name}`, onclick: () => setQty(i, x.qty - 1) }, icon(x.qty > 1 ? "remove" : "delete")),
+      el("span", { class: "reg-q", text: String(x.qty) }),
+      el("button", { type: "button", class: "reg-qbtn", "aria-label": `One more ${x.name}`, onclick: () => setQty(i, x.qty + 1) }, icon("add"))),
+    el("span", { class: "reg-line-t", text: money(x.each * x.qty) }))));
+  // The sale's lines in a sheet (portrait and phones), with the same quantity buttons and Clear.
+  let linesSheetOpen = false;
+  function linesSheet() {
+    if (!cart.length) return;
+    const keepY = linesSheetOpen ? body.scrollTop : 0;
+    openSheet([
+      el("div", { class: "reg-ticket-top" }, sheetH("receipt_long", "This sale"),
+        el("button", { type: "button", class: `reg-clear${clearArmed ? " armed" : ""}`, onclick: clearSale }, clearArmed ? "Tap again to clear" : "Clear")),
+      linesList(),
+      el("div", { class: "reg-total" }, el("span", { text: `${count()} item${count() === 1 ? "" : "s"}` }), el("strong", { text: money(total()) })),
+      el("p", { class: "reg-rec-note", text: "Recorded when it's paid." }),
+      el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, "Done"),
+    ], "pad");
+    linesSheetOpen = true;
+    body.scrollTop = keepY;
   }
 
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { flush(); loadOnLot(); } });
@@ -628,11 +831,12 @@
   loadItems();
   loadOnLot();
   flush();
+  sendVips();
   resumePaying();
   if (native && stripe.keySet) connectReader(!!getJ("reg.simulated"));
   setInterval(loadOnLot, 2 * 60e3);
   setInterval(loadItems, 30 * 60e3);
   checkUpdate();
   setInterval(checkUpdate, 6 * 3600e3);
-  window.__reg = { get state() { return { cart, cashier, reader, stripe }; } };
+  window.__reg = { get state() { return { cart, cashier, reader, stripe, skus }; } };
 })();

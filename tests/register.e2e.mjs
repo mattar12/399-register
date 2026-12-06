@@ -1,3 +1,5 @@
+// Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+// Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
 // Browser tests for the register screen (app/src/main/assets), Dec 6, 2026. The page runs the
 // way the app runs it: served at <site>/_register/ with the site's API beside it. The site is
 // the tree lot app's own test server (its harness, in the "399 Tree Lot App" folder next to
@@ -17,7 +19,7 @@ const OUT = join(HERE, "output/");
 const { chromium } = await import(pathToFileURL(join(TREELOT, "node_modules/playwright/index.mjs")).href);
 const { startServer } = await import(pathToFileURL(join(TREELOT, "tests/harness/server.mjs")).href);
 const { setTestEnv } = await import(pathToFileURL(join(TREELOT, "tests/harness/env.mjs")).href);
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".woff2": "font/woff2" };
+const TYPES = { ".svg": "image/svg+xml", ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".woff2": "font/woff2" };
 const LAND = { viewport: { width: 960, height: 600 }, deviceScaleFactor: 1.33, isMobile: true, hasTouch: true };
 const PORT = { viewport: { width: 600, height: 960 }, deviceScaleFactor: 1.33, isMobile: true, hasTouch: true };
 const PHONE = { viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
@@ -80,10 +82,14 @@ async function tablet(size = LAND, { keySet = true, bridge = true, scheme = "lig
 const clockIn = (req, name, role) => req.post(app.base + "/api/punch", { data: { id: `reg-in-${Math.random().toString(36).slice(2, 10)}`, name, role, action: "in", ts: new Date(Date.now() - 60e3).toISOString() } })
   .then(async (r) => { assert.equal(r.status(), 200, await r.text()); await app.settle?.(); });
 const key = (page, d) => page.locator("#reg-sheet .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
-async function addTree(page, kind, dollars) {
+// Tag check (Dec 6, 2026): after the price, Yes takes the tag the price points to; `tag` picks
+// another one instead (its color word, as the button shows it).
+async function addTree(page, kind, dollars, tag = null) {
   await page.locator(`.reg-tree-${kind.toLowerCase()}`).click();
   for (const d of String(dollars)) await key(page, d);
   await page.locator(".reg-add").click();
+  if (tag) await page.locator("#reg-sheet .reg-tag", { hasText: new RegExp(`^${tag}`, "i") }).click();
+  else await page.locator("#reg-tag-yes").click();
 }
 async function pickCashier(page, name) { await page.locator("#reg-cashier").click(); await page.locator(".reg-person", { hasText: name }).click(); }
 const leaderSales = async () => {
@@ -138,7 +144,7 @@ test("Register: card through the app; decline, try again, approved; recorded to 
   await page.locator(".reg-card").click();
   await page.waitForFunction(() => window.__app.calls.some((c) => c[0] === "charge"));
   await page.screenshot({ animations: "disabled", path: `${OUT}02-card-960.png` });
-  assert.deepEqual((await page.evaluate(() => window.__app.calls.find((c) => c[0] === "charge"))).slice(2), [9500, "Fraser tree"]);
+  assert.deepEqual((await page.evaluate(() => window.__app.calls.find((c) => c[0] === "charge"))).slice(2), [9500, "Fraser 6–7 ft tree"]);
   await page.evaluate(() => window.__decline());
   await page.waitForSelector("text=Card didn't go through");
   await page.locator("button", { hasText: "Try the card again" }).click();
@@ -247,6 +253,182 @@ test("Register: a newer version on GitHub shows Update; it waits for an open sal
   await page.waitForSelector("text=Tap Install on the next screen");
   assert.deepEqual(await page.evaluate(() => window.__app.calls.find((c) => c[0] === "installUpdate")), ["installUpdate", "https://github.com/mattar12/399-register/releases/download/v1.0.99/399-Register-1.0.99.apk"]);
   await layout(page, "landscape with the update chip", 960);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+// ---------- Dec 6, 2026: every SKU, the tag check, the VIP list ----------
+test("399 Trees: the tag check asks about the tag the price points to; another tag can be picked; the site counts it by that size", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await clockIn(page.request, "Tara Tagger", "adult");
+  await page.reload(); await page.waitForSelector(".reg-item");
+  // Every SKU of each kind shows as a swatch on its button.
+  const skus = await page.evaluate(() => window.__reg.state.skus);
+  assert.ok(skus.length >= 10, "every tree SKU from /api/pos");
+  for (const k of ["Fraser", "Balsam"]) assert.equal(await page.locator(`.reg-tree-${k.toLowerCase()} .reg-sw`).count(), skus.filter((x) => x.kind === k).length, `${k}: one swatch per SKU`);
+  await page.locator(".reg-tree-fraser").click();
+  for (const d of "250") await key(page, d);
+  await page.locator(".reg-add").click();
+  const want = skus.find((x) => x.kind === "Fraser" && 250 >= x.low && 250 <= x.high);
+  assert.match(await page.locator("#reg-tag-yes").textContent(), new RegExp(`Yes, ${want.tag} tag.*${want.size}`));
+  assert.equal(await page.locator("#reg-sheet .reg-tag").count(), skus.filter((x) => x.kind === "Fraser").length - 1, "every other Fraser tag to pick from");
+  await layout(page, "tag check, landscape", 960);
+  await page.screenshot({ animations: "disabled", path: `${OUT}08-tag-check-960.png` });
+  // The tag is really purple: pick it.
+  const purple = skus.find((x) => x.kind === "Fraser" && x.tag === "purple");
+  await page.locator("#reg-sheet .reg-tag", { hasText: /^purple/i }).click();
+  assert.match(await page.locator(".reg-line-n").first().textContent(), new RegExp(`Fraser ${purple.size} tree.*purple tag`));
+  // Change the price goes back to the keypad.
+  await page.locator(".reg-tree-balsam").click(); for (const d of "50") await key(page, d); await page.locator(".reg-add").click();
+  await page.locator("#reg-sheet button", { hasText: "Change the price" }).click();
+  await page.waitForSelector("#reg-sheet .reg-key");
+  await page.locator("#reg-sheet button", { hasText: "Cancel" }).click();
+  await pickCashier(page, "Tara Tagger");
+  await page.locator(".reg-cash").click();
+  await page.locator(".reg-give").first().click();
+  await page.locator(".reg-done").click();
+  // A purple Fraser is 11 ft and up, so the VIP question comes next; not now.
+  await page.locator(".reg-vip-no").click();
+  await page.waitForFunction(() => !JSON.parse(localStorage.getItem("reg.salesq") || "[]").length);
+  const s = await leaderSales();
+  const line = s.sales[0].lines[0];
+  assert.deepEqual([line.name, line.each, line.size, line.tag], ["Fraser", 25000, purple.size, "purple"], "the size and tag reach the site");
+  const sizes = s.trees.Fraser.sizes.map((z) => z.size);
+  assert.ok(sizes.includes(purple.size) && !sizes.includes(want.size), `the site counts it as the tag the cashier picked, not the price (${sizes})`);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: a paid sale with a 10 ft+ tree asks about the VIP list: QR code, or their details sent to the site's VIP list", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await clockIn(page.request, "Vic Vipper", "adult");
+  await page.reload(); await page.waitForSelector(".reg-item");
+  await pickCashier(page, "Vic Vipper");
+  // A small tree asks nothing.
+  await addTree(page, "Fraser", 95);
+  await page.locator(".reg-cash").click(); await page.locator(".reg-give").first().click(); await page.locator(".reg-done").click();
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator("#reg-vip").count(), 0, "no VIP question for a 6–7 ft tree");
+  // Card, 10–11 ft: the Approved screen carries the question and stays up.
+  await addTree(page, "Fraser", 255);
+  await page.locator(".reg-card").click();
+  await page.waitForSelector(".reg-pay-msg:has-text('Tap')");
+  await page.evaluate(() => window.__approve());
+  await page.waitForSelector("#reg-vip");
+  assert.match(await page.locator("#reg-vip").textContent(), /Fraser 10–11 ft/);
+  await layout(page, "approved with the VIP question", 960);
+  await page.screenshot({ animations: "disabled", path: `${OUT}09-vip-ask-960.png` });
+  await page.waitForTimeout(4300);
+  assert.equal(await page.locator("#reg-vip").count(), 1, "doesn't close by itself while the question is up");
+  await page.locator("#reg-vip button", { hasText: "Show the QR code" }).click();
+  await page.waitForSelector(".reg-qr img");
+  assert.ok(await page.locator(".reg-qr img").evaluate((i) => i.complete && i.naturalWidth > 0), "the QR code loads from the app");
+  await page.screenshot({ animations: "disabled", path: `${OUT}10-vip-qr-960.png` });
+  await page.locator("#reg-sheet button", { hasText: "Type their details instead" }).click();
+  await page.locator("#reg-vip-name").fill("Gwen Giant");
+  await page.locator("#reg-sheet button", { hasText: "Add to the VIP list" }).click();
+  assert.match(await page.locator("#reg-sheet .reg-warn").textContent(), /10 digit cell/);
+  await page.locator("#reg-vip-phone").fill("812-555-0199");
+  await page.locator("#reg-vip-email").fill("gwen@example.com");
+  await page.screenshot({ animations: "disabled", path: `${OUT}11-vip-form-960.png` });
+  await page.locator("#reg-sheet button", { hasText: "Add to the VIP list" }).click();
+  await page.waitForFunction(() => !JSON.parse(localStorage.getItem("reg.vipq") || "[]").length);
+  // On the site's VIP list, added by the cashier, with the tree they bought.
+  const r = await fetch(app.base + "/api/leader-unlock", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": "10.90.0.2", "x-device-id": "dev-reg-vip-0001" }, body: JSON.stringify({ pin: "1225", name: "Check Leader" }) });
+  const list = await (await fetch(app.base + "/api/vip", { headers: { cookie: r.headers.get("set-cookie").split(";")[0], "x-test-ip": "10.90.0.2", "x-device-id": "dev-reg-vip-0001" } })).json();
+  const v = (list.rows || list.vips || list.list || []).find((x) => x.name === "Gwen Giant");
+  assert.ok(v, "Gwen is on the VIP list");
+  assert.equal(v.addedBy, "Vic Vipper");
+  assert.match(v.tree || "", /10–11 ft Fraser/);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: the tag check, the VIP question, the QR and the form at 600 portrait and 375", async () => {
+  for (const [size, w, name] of [[PORT, 600, "600"], [PHONE, 375, "375"]]) {
+    const { ctx, page, errors } = await tablet(size);
+    const who = `Pat Portrait${name}`;
+    await clockIn(page.request, who, "adult");
+    await page.reload(); await page.waitForFunction(() => window.__reg.state.skus.length);
+    await pickCashier(page, who);
+    await page.locator(".reg-tree-balsam").click(); for (const d of "180") await key(page, d); await page.locator(".reg-add").click();
+    await page.waitForSelector("#reg-tag-yes");
+    await layout(page, `tag check ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}12-tag-check-${name}.png` });
+    await page.locator("#reg-tag-yes").click();
+    await page.locator(".reg-cash").click(); await page.locator(".reg-give").first().click(); await page.locator(".reg-done").click();
+    await page.waitForSelector("#reg-vip");
+    assert.match(await page.locator("#reg-vip").textContent(), /Balsam 10–12 ft/, "Balsam 10–12 counts as 10 ft+");
+    assert.equal(await page.locator("#reg-sheet .reg-vip-done button", { hasText: "Undo" }).count(), 1, "the cash Undo is on the sheet, not hidden behind it");
+    await layout(page, `VIP question ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}13-vip-ask-${name}.png` });
+    await page.locator("#reg-vip button", { hasText: "Show the QR code" }).click();
+    await page.waitForSelector(".reg-qr img");
+    await layout(page, `QR ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}14-vip-qr-${name}.png` });
+    await page.locator("#reg-sheet button", { hasText: "Type their details instead" }).click();
+    await layout(page, `VIP form ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}15-vip-form-${name}.png` });
+    await page.locator("#reg-sheet button", { hasText: "Cancel" }).click();
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+// ---------- Dec 6, 2026 (second round): slim sale bar, Tip, adult cashiers, no scroll jump ----------
+test("399 Trees: portrait keeps only the total, Card and Cash at the bottom; the items open in a sheet; adding never scrolls; Tip; adults only as cashier", async () => {
+  for (const [size, w, name] of [[PORT, 600, "600"], [PHONE, 375, "375"]]) {
+    const { ctx, page, errors } = await tablet(size);
+    await clockIn(page.request, `Ada Adult${name}`, "adult");
+    await clockIn(page.request, `Sam Scout${name}`, "youth");
+    await page.reload(); await page.waitForSelector(".reg-item");
+    // The bar is small: most of the screen is items.
+    const bar = await page.locator(".reg-ticket").boundingBox();
+    assert.ok(bar.height <= (name === "375" ? 170 : 110), `${name}: the sale bar is ${bar.height}px tall`);
+    assert.equal(await page.locator(".reg-lines-wrap").isVisible(), false, "the lines aren't pinned to the bottom");
+    // Adults only.
+    await page.locator("#reg-cashier").click();
+    assert.equal(await page.locator(".reg-person", { hasText: `Sam Scout${name}` }).count(), 0, "scouts aren't offered as cashier");
+    await page.locator(".reg-person", { hasText: `Ada Adult${name}` }).click();
+    // Scroll down the items, add one: the list stays where it was.
+    // (A tall list for the test: the real one is long once every item is priced.)
+    await page.addStyleTag({ content: ".reg-catalog { padding-bottom: 900px !important; }" });
+    // A tap from the script, so the test tool doesn't scroll the button into view first.
+    const y0 = await page.evaluate(() => { const c = document.querySelector(".reg-catalog"); c.scrollTop = 200; const was = c.scrollTop; [...document.querySelectorAll(".reg-item")].find((b) => /wreath/i.test(b.textContent)).click(); return was; });
+    await page.waitForFunction(() => document.querySelector(".reg-item.in"));
+    const y = await page.evaluate(() => document.querySelector(".reg-catalog").scrollTop);
+    assert.ok(y0 >= 150 && y === y0, `${name}: adding an item kept the scroll (${y0} then ${y})`);
+    await page.evaluate(() => [...document.querySelectorAll("style")].pop().remove());
+    // Tip: typed like Misc.
+    await page.locator("#reg-tip").click();
+    for (const d of "10") await key(page, d);
+    await page.locator(".reg-add").click();
+    assert.match(await page.locator("#reg-sum").textContent(), /2 items.*\$45|2 items.*\$55/);
+    await layout(page, `slim bar ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}16-slim-bar-${name}.png` });
+    // The items in a sheet: change a count there, then Done.
+    await page.locator("#reg-sum").click();
+    await page.waitForSelector("#reg-sheet .reg-line");
+    assert.ok((await page.locator("#reg-sheet .reg-line-n").allTextContents()).some((t) => /^Tip/.test(t)), "Tip is a line");
+    await layout(page, `items sheet ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}17-items-sheet-${name}.png` });
+    await page.locator("#reg-sheet .reg-qbtn[aria-label^='One more Tip']").click();
+    assert.equal(await page.locator("#reg-sheet .reg-line").count(), 2, "the sheet stays open and redraws");
+    await page.locator("#reg-sheet button", { hasText: "Done" }).click();
+    await page.locator(".reg-cash").click(); await page.locator(".reg-give").first().click(); await page.locator(".reg-done").click();
+    await page.waitForFunction(() => !JSON.parse(localStorage.getItem("reg.salesq") || "[]").length);
+    const sale = (await leaderSales()).sales.find((x) => x.by === `Ada Adult${name}`);
+    assert.ok(sale.lines.some((l) => l.name === "Tip" && l.each === 1000 && l.qty === 2), "the tip is recorded as an item");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+test("399 Trees: a scout saved as cashier by an older version is dropped", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await page.evaluate(() => localStorage.setItem("reg.cashier", JSON.stringify({ name: "Old Scout", role: "youth" })));
+  await page.reload(); await page.waitForSelector(".reg-ticket");
+  assert.match(await page.locator("#reg-cashier").textContent(), /Pick cashier/);
   assert.deepEqual(errors, []);
   await ctx.close();
 });

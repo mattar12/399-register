@@ -1,3 +1,5 @@
+// Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+// Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {

@@ -1,3 +1,5 @@
+// Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+// Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
 package org.troop399.register
 
 import android.Manifest
@@ -22,7 +24,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
 
-// 399 Register (Dec 6, 2026): a separate Android app, nothing deployed to Netlify (Matt: "This
+// 399 Trees (Dec 6, 2026; first named 399 Register): a separate Android app, nothing deployed to Netlify (Matt: "This
 // should be a totally separate android app"). The register screen (assets/index.html,
 // register.js, register.css) ships in this APK. It is served from the APK under the tree lot
 // site's own address, https://399trees.netlify.app/_register/, so the page's /api/... calls go
@@ -51,7 +53,7 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true // the sale, the queue of sales, the cashier and the log
             setSupportZoom(false)
             builtInZoomControls = false
-            userAgentString = "$userAgentString 399Register/${BuildConfig.VERSION_NAME}"
+            userAgentString = "$userAgentString 399Trees/${BuildConfig.VERSION_NAME}"
         }
         bridge = ReaderBridge(this, web)
         web.addJavascriptInterface(bridge, "RegisterApp")

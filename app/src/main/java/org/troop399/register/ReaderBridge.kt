@@ -1,3 +1,5 @@
+// Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+// Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
 package org.troop399.register
 
 import android.content.Context
@@ -135,7 +137,7 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
     // ---------- the reader ----------
     @JavascriptInterface
     fun connect(simulated: Boolean) {
-        if (!activity.hasPermissions()) { sendReader("disconnected", null, "Allow Bluetooth and location for 399 Register first."); activity.requestPermissionsAgain(); return }
+        if (!activity.hasPermissions()) { sendReader("disconnected", null, "Allow Bluetooth and location for 399 Trees first."); activity.requestPermissionsAgain(); return }
         if (!activity.locationOn()) { sendReader("disconnected", null, "Turn on the tablet's Location (Android needs it to find Bluetooth readers), then Connect."); activity.openLocationSettings(); return }
         permissionsReady()
         if (!ready) return

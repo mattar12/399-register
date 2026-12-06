@@ -1,3 +1,5 @@
+// Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+// Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
 package org.troop399.register
 
 import android.content.Intent
@@ -28,7 +30,7 @@ class Updater(private val activity: MainActivity) {
         try {
             c.connectTimeout = 10000; c.readTimeout = 15000
             c.setRequestProperty("Accept", "application/vnd.github+json")
-            c.setRequestProperty("User-Agent", "399Register/${BuildConfig.VERSION_NAME}")
+            c.setRequestProperty("User-Agent", "399Trees/${BuildConfig.VERSION_NAME}")
             if (c.responseCode == 404) return JSONObject().put("available", false).put("why", "no releases yet")
             if (c.responseCode !in 200..299) return JSONObject().put("error", "GitHub answered ${c.responseCode}")
             val r = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
@@ -49,15 +51,15 @@ class Updater(private val activity: MainActivity) {
     // Downloads the APK (reporting progress 0..1) into the app's cache, then opens Android's
     // install screen. The first time, Android asks to allow installs from this app.
     fun downloadAndInstall(url: String, progress: (Float) -> Unit): JSONObject {
-        if (!url.startsWith("https://github.com/$REPO/releases/download/")) return JSONObject().put("error", "Not a 399 Register release")
+        if (!url.startsWith("https://github.com/$REPO/releases/download/")) return JSONObject().put("error", "Not a 399 Trees release")
         val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
-        val out = File(dir, "399-Register-update.apk")
+        val out = File(dir, "399-Trees-update.apk")
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.instanceFollowRedirects = true
             c.connectTimeout = 15000; c.readTimeout = 30000
-            c.setRequestProperty("User-Agent", "399Register/${BuildConfig.VERSION_NAME}")
+            c.setRequestProperty("User-Agent", "399Trees/${BuildConfig.VERSION_NAME}")
             if (c.responseCode !in 200..299) return JSONObject().put("error", "Download failed (${c.responseCode})")
             val total = c.contentLengthLong.takeIf { it > 0 } ?: -1L
             var done = 0L

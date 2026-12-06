@@ -1,4 +1,7 @@
-/* 399 Register, the tablet register app (Dec 6, 2026; register.js), bundled in the APK. Built for the 8 inch Galaxy Tab A
+/* Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+   Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
+
+   399 Trees (first named 399 Register), the tablet register app (Dec 6, 2026; register.js), bundled in the APK. Built for the 8 inch Galaxy Tab A
    (SM-T290): 1280 x 800 pixels, which Chrome lays out at about 960 x 600 (landscape) or
    600 x 960 (portrait). Landscape: items left, the sale right. Portrait and phones: items on
    top, the sale fixed underneath. The page never scrolls as a whole; the item list and the
@@ -86,12 +89,26 @@ body.reg-page { max-width: none; height: 100vh; height: 100dvh; min-height: 0; p
 .reg-cash { background: var(--brand); color: var(--on-brand); }
 .reg-card .ms, .reg-cash .ms { font-size: 30px; }
 
-/* Portrait (the tablet stood up) and phones: items on top, the sale underneath. */
+/* The compact sale bar's total button: only in portrait and on phones (below). */
+.reg-sum { display: none; }
+
+/* Portrait (the tablet stood up) and phones: items on top, a slim bar underneath (Matt, Dec 6,
+   2026: the sale at the bottom "takes up too much screen space ... covers up alot of the items").
+   The bar is the total (tap it to see the items, in a sheet) beside Card and Cash. */
 @media (max-width: 760px), (orientation: portrait) {
   .reg-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  .reg-ticket { max-height: 52vh; max-height: 52dvh; border-left: 0; border-top: 1px solid var(--line); box-shadow: 0 -8px 24px rgb(15 31 24 / .08); grid-template-rows: auto minmax(0, 1fr) auto auto auto auto; }
-  .reg-empty { min-height: 48px; grid-auto-flow: column; }
-  .reg-empty .ms { font-size: 28px; }
+  .reg-ticket { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); grid-template-rows: auto auto; align-items: stretch; gap: 8px 10px; padding: 10px calc(var(--safe-r) + 12px) calc(var(--safe-b) + 10px) calc(var(--safe-l) + 12px); border-left: 0; border-top: 1px solid var(--line); box-shadow: 0 -8px 24px rgb(15 31 24 / .08); }
+  .reg-ticket-top, .reg-lines-wrap, .reg-ticket > .reg-total, .reg-ticket > .reg-rec-note { display: none; }
+  .reg-waiting { grid-column: 1 / -1; }
+  .reg-sum { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 68px; padding: 6px 14px; border-radius: var(--radius); border: 2px solid var(--line-strong); background: var(--card); color: var(--ink); font: inherit; text-align: left; }
+  .reg-sum.empty { border-style: dashed; opacity: 1; }
+  .reg-sum-l { display: grid; gap: 2px; min-width: 0; }
+  .reg-sum-l small { color: var(--muted); font-weight: 700; font-size: var(--t-small); white-space: nowrap; }
+  .reg-sum-v { display: inline-flex; align-items: center; gap: 4px; color: var(--go-text); font-weight: 800; font-size: var(--t-small); }
+  .reg-sum-v .ms { font-size: 18px; }
+  .reg-sum strong { font-family: var(--font-display); font-size: var(--t-page); line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .reg-pay-btns { grid-template-columns: 1fr 1fr; }
+  .reg-card, .reg-cash { min-height: 68px; font-size: var(--t-title); }
 }
 @media (max-width: 720px) {
   .reg-brand span { display: none; }
@@ -105,8 +122,14 @@ body.reg-page { max-width: none; height: 100vh; height: 100dvh; min-height: 0; p
   .reg-tree { min-height: 80px; font-size: var(--t-head); }
   .reg-items { grid-template-columns: 1fr 1fr; }
   .reg-total strong { font-size: var(--t-page); }
-  .reg-card, .reg-cash { min-height: 64px; }
+  /* A phone: the total on its own row, Card and Cash side by side under it. */
+  .reg-ticket { grid-template-columns: minmax(0, 1fr); }
+  .reg-sum { min-height: 56px; }
+  .reg-card, .reg-cash { min-height: 60px; }
 }
+/* The sale's lines in their sheet (portrait and phones). */
+#reg-sheet-body > .reg-ticket-top { display: flex; }
+#reg-sheet-body > .reg-lines { max-height: 50dvh; overflow-y: auto; }
 
 /* ---------- sheets: centered on the tablet, from the bottom on a phone ---------- */
 dialog.reg-sheet { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 20px 24px 24px; border-radius: var(--r-lg); animation: fadeIn .15s ease-out; }
@@ -196,4 +219,45 @@ dialog.reg-sheet::backdrop { background: var(--scrim); }
 /* ---------- toast ---------- */
 /* Under the top bar, so it never covers Card and Cash. */
 .reg-toast { position: fixed; left: 50%; top: calc(var(--safe-t) + 70px); transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 14px; max-width: min(520px, calc(100vw - 32px)); padding: 12px 18px; border-radius: var(--r-sm); background: var(--ink); color: var(--bg); font-weight: 700; box-shadow: var(--shadow); }
-.reg-toast-act { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--gold); color: var(--on-gold); font: inherit; font-weight: 800; }
+.reg-toast-act { min-height: 48px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--gold); color: var(--on-gold); font: inherit; font-weight: 800; }
+
+/* ---------- tags, the tag check and the VIP question (Dec 6, 2026) ---------- */
+/* A tag swatch: the site's --tag-* colors, drawn by register.js tagSwatch. A thin dark ring so a
+   white tag shows on a white card. */
+.reg-sw { display: inline-block; flex: none; width: 18px; height: 18px; border-radius: 5px; border: 1px solid color-mix(in srgb, var(--tag-black) 35%, transparent); vertical-align: -3px; margin-right: 6px; }
+.reg-sw.sm { width: 14px; height: 14px; border-radius: 4px; margin: 0; border-color: rgb(244 243 236 / .55); }
+.reg-sw.big { width: 56px; height: 56px; border-radius: 14px; margin: 0; }
+/* Each kind's SKUs under its name on the tree button. */
+.reg-tree { flex-wrap: wrap; align-content: center; }
+.reg-tree-tags { flex-basis: 100%; display: flex; justify-content: center; gap: 5px; }
+/* The tag check: one big Yes with the tag the price points to, then the other tags of that kind. */
+.reg-tagyes { min-height: 96px; display: flex; align-items: center; gap: 16px; padding: 14px 18px; border-radius: var(--radius); border: 3px solid var(--go); background: var(--go-soft); color: var(--ink); text-align: left; font: inherit; }
+.reg-tagyes-t { display: grid; gap: 2px; }
+.reg-tagyes-t strong { font-family: var(--font-display); font-size: var(--t-big); line-height: 1.1; }
+.reg-tagyes-t small { font-size: var(--t-body); color: var(--muted); font-weight: 700; font-variant-numeric: tabular-nums; }
+.reg-tags { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.reg-tag { min-height: 68px; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--radius); border: 2px solid var(--line); background: var(--card); color: var(--ink); text-align: left; font: inherit; }
+.reg-tag .reg-sw { width: 36px; height: 36px; border-radius: 10px; margin: 0; }
+.reg-tag span { display: grid; }
+.reg-tag small { color: var(--muted); font-weight: 700; font-variant-numeric: tabular-nums; }
+.reg-tagyes:active, .reg-tag:active { transform: scale(.98); }
+/* The VIP question: gold, like the site's VIP tab. */
+.reg-vip { display: grid; gap: 12px; padding: 16px; border-radius: var(--radius); border: 2px solid var(--gold); background: var(--gold-soft); color: var(--gold-ink); text-align: left; }
+.reg-vip-h { display: flex; gap: 12px; align-items: flex-start; }
+.reg-vip-h > .ms { font-size: 34px; color: var(--gold); }
+.reg-vip-h div { display: grid; gap: 2px; }
+.reg-vip-h strong { font-size: var(--t-title); color: var(--ink); }
+.reg-vip-b { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.reg-vip-b .btn { min-height: 64px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.reg-vip-done { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; font-weight: 700; }
+.reg-vip-done .btn { min-height: var(--tap-min); padding: 0 18px; }
+.reg-vip-no { min-height: var(--tap-min); border: 0; background: transparent; color: var(--gold-ink); font: inherit; font-weight: 800; text-decoration: underline; }
+/* The QR code on white, big enough to scan from a phone held a foot away, in dark mode too. */
+dialog.reg-sheet.qr { width: min(560px, calc(100vw - 32px)); }
+.reg-qr { display: grid; place-items: center; padding: 16px; border-radius: var(--radius); background: #fff; }
+.reg-qr img { width: min(340px, 70vw, 48dvh); height: auto; display: block; }
+.reg-c { text-align: center; }
+@media (max-width: 480px) {
+  .reg-vip-b { grid-template-columns: 1fr; }
+  .reg-tags { grid-template-columns: 1fr; }
+}

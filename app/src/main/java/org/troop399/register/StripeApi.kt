@@ -1,3 +1,5 @@
+// Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+// Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
 package org.troop399.register
 
 import android.content.Context
@@ -113,7 +115,7 @@ class StripeApi(context: Context) {
     fun createIntent(sid: String, amount: Long, summary: String): JSONObject = call("POST", "/payment_intents", mapOf(
         "amount" to amount.toString(), "currency" to "usd", "payment_method_types[]" to "card_present",
         "capture_method" to "automatic", "description" to summary.take(200).ifBlank { "Tree lot sale" },
-        "statement_descriptor_suffix" to "TREES", "metadata[sid]" to sid, "metadata[app]" to "399 Register",
+        "statement_descriptor_suffix" to "TREES", "metadata[sid]" to sid, "metadata[app]" to "399 Trees",
     ), idem = "pi-$sid-$amount")
 
     fun cancelIntent(id: String) = try { call("POST", "/payment_intents/$id/cancel") } catch (e: Exception) { JSONObject() }
