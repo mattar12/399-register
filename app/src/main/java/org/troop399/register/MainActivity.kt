@@ -10,8 +10,8 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
-import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -20,11 +20,16 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.webkit.WebViewAssetLoader
 
-// The 399 Register app (Dec 6, 2026): a full screen page from the tree lot site
-// (BuildConfig.REGISTER_URL, /register) plus the Stripe card reader (ReaderBridge). Everything
-// the cashier sees is the web page, so screen changes ship with a Netlify deploy and never
-// need a new APK. The app only adds what a web page can't do: Bluetooth to the reader.
+// 399 Register (Dec 6, 2026): a separate Android app, nothing deployed to Netlify (Matt: "This
+// should be a totally separate android app"). The register screen (assets/index.html,
+// register.js, register.css) ships in this APK. It is served from the APK under the tree lot
+// site's own address, https://399trees.netlify.app/_register/, so the page's /api/... calls go
+// straight to the site's public API (prices, who's clocked in, recording sales), exactly as the
+// phone's Sale Calculator makes them, with no change to the site. Everything else at that
+// address is the real site, untouched.
+// The card reader and the Stripe key are this app's (ReaderBridge, StripeApi).
 class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private lateinit var bridge: ReaderBridge
@@ -32,47 +37,41 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // A register that never sleeps in the middle of a sale.
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) // never sleeps mid sale
+
+        val assets = WebViewAssetLoader.Builder()
+            .setDomain(SITE_HOST)
+            .addPathHandler(PREFIX, WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
 
         web = WebView(this)
         setContentView(web)
         web.settings.apply {
             javaScriptEnabled = true
-            domStorageEnabled = true // the sale, the queue of sales and the cashier live here
-            databaseEnabled = true
+            domStorageEnabled = true // the sale, the queue of sales, the cashier and the log
             setSupportZoom(false)
             builtInZoomControls = false
-            mediaPlaybackRequiresUserGesture = true
             userAgentString = "$userAgentString 399Register/${BuildConfig.VERSION_NAME}"
         }
         bridge = ReaderBridge(this, web)
-        // Only the tree lot site's own pages get the bridge (checked in ReaderBridge too).
         web.addJavascriptInterface(bridge, "RegisterApp")
         web.webViewClient = object : WebViewClient() {
-            // The register stays on the tree lot site; any other link opens in the browser.
+            // The register's own files come from the APK; the API goes to the site.
+            override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
+                if (req.url.host == SITE_HOST && req.url.path?.startsWith(PREFIX) == true) assets.shouldInterceptRequest(req.url) else null
+            // The register never navigates away; any link opens in the browser.
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
-                val u = req.url
-                if (u.host == BuildConfig.SITE_HOST && u.scheme == "https") return false
-                try { startActivity(Intent(Intent.ACTION_VIEW, u)) } catch (_: Exception) {}
+                if (req.url.host == SITE_HOST && req.url.path?.startsWith(PREFIX) == true) return false
+                try { startActivity(Intent(Intent.ACTION_VIEW, req.url)) } catch (_: Exception) {}
                 return true
-            }
-            override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
-                // The page itself didn't load (no Wi-Fi, and no saved copy yet): a plain retry page.
-                if (req.isForMainFrame) view.loadDataWithBaseURL(null, OFFLINE_PAGE, "text/html", "utf-8", null)
             }
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            // Back never closes the register by accident: it closes a sheet (the page's own
-            // dialogs handle Escape) or goes back a page, and otherwise does nothing.
-            override fun handleOnBackPressed() {
-                web.evaluateJavascript("(window.__regBack && window.__regBack()) ? 1 : 0") { r ->
-                    if (r != "1" && web.canGoBack()) web.goBack()
-                }
-            }
+            // Back closes an open sheet (not a card payment in progress) and never the register.
+            override fun handleOnBackPressed() { web.evaluateJavascript("(window.__regBack && window.__regBack()) ? 1 : 0", null) }
         })
         askPermissions()
-        web.loadUrl(BuildConfig.REGISTER_URL)
+        web.loadUrl("https://$SITE_HOST${PREFIX}index.html")
     }
 
     // ---------- permissions: Bluetooth (and location, which Android 11 needs to scan) ----------
@@ -93,7 +92,7 @@ class MainActivity : AppCompatActivity() {
         if (hasPermissions()) bridge.permissionsReady()
         else AlertDialog.Builder(this)
             .setTitle("Allow Bluetooth and location")
-            .setMessage("The card reader connects over Bluetooth, and Android needs location turned on to find it. Allow both, or card payments won't work. Cash still works.")
+            .setMessage("The card reader connects over Bluetooth, and Android needs location to find it. Allow both, or card payments won't work. Cash still works.")
             .setPositiveButton("Open settings") { _, _ ->
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
             }
@@ -108,30 +107,18 @@ class MainActivity : AppCompatActivity() {
         return lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
     }
 
-    fun openLocationSettings() {
-        runOnUiThread {
-            Toast.makeText(this, "Turn on Location so the tablet can find the card reader", Toast.LENGTH_LONG).show()
-            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-        }
+    fun openLocationSettings() = runOnUiThread {
+        Toast.makeText(this, "Turn on Location so the tablet can find the card reader", Toast.LENGTH_LONG).show()
+        startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
     }
 
     fun requestPermissionsAgain() = runOnUiThread { askPermissions() }
 
-    override fun onResume() {
-        super.onResume()
-        web.onResume()
-    }
-
-    override fun onPause() {
-        web.onPause()
-        super.onPause()
-    }
+    override fun onResume() { super.onResume(); web.onResume() }
+    override fun onPause() { web.onPause(); super.onPause() }
 
     companion object {
-        private const val OFFLINE_PAGE = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{margin:0;height:100vh;display:grid;place-items:center;background:#0f3d2b;color:#f4f3ec;font:18px system-ui,sans-serif;text-align:center}
-button{margin-top:20px;min-height:64px;padding:0 32px;border:0;border-radius:16px;background:#17804a;color:#fff;font-size:20px;font-weight:700}</style></head>
-<body><div><h1>No internet</h1><p>The register needs the lot's Wi-Fi to open the first time.<br>Check the tablet is on the Wi-Fi, then try again.</p>
-<button onclick="location.href='https://399trees.netlify.app/register'">Try again</button></div></body></html>"""
+        const val SITE_HOST = "399trees.netlify.app"
+        const val PREFIX = "/_register/"
     }
 }

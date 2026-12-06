@@ -20,9 +20,6 @@ android {
         targetSdk = 35
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
-        // The page the app opens. A new season keeps it unless the site moves.
-        buildConfigField("String", "REGISTER_URL", "\"https://399trees.netlify.app/register\"")
-        buildConfigField("String", "SITE_HOST", "\"399trees.netlify.app\"")
     }
 
     // The release key lives in GitHub secrets (see README.md); without it (a local build) the
@@ -68,5 +65,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.activity:activity:1.9.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.2")
+    implementation("androidx.webkit:webkit:1.12.1") // WebViewAssetLoader: the register page from the APK
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 }

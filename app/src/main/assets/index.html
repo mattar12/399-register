@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- 399 Register (Dec 6, 2026): this page ships inside the Android app (assets/) and is served
+       by MainActivity at https://399trees.netlify.app/_register/, so /api/... calls reach the
+       tree lot site's public API. base.css is a copy of the tree lot app's styles.css (its
+       tokens, type and buttons), fonts and icon bundled so the register looks right with no
+       internet. Nothing here is deployed to Netlify. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>399 Register</title>
+  <meta name="color-scheme" content="only light">
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="register.css">
+  <script src="register.js" defer></script>
+</head>
+<body class="reg-page">
+  <div id="reg-root" class="reg">
+    <header class="reg-top"><div class="reg-brand"><img src="icons/favicon-64.png" alt="" width="32" height="32"><span>399 Register</span></div></header>
+    <p class="reg-loading">Loading…</p>
+  </div>
+  <dialog id="reg-sheet" class="reg-sheet" aria-labelledby="reg-sheet-h"><div id="reg-sheet-body"></div></dialog>
+  <div id="reg-toast" class="reg-toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
