@@ -80,6 +80,8 @@
   let reader = { status: native ? "disconnected" : "none" };
   let clearArmed = false, clearTimer = null;
   let last = getJ("reg.last");
+  // A newer app on GitHub (Updater.kt): { available, version, current, url } from checkUpdate().
+  let update = null, updateProgress = null, updateSheetOpen = false;
 
   // ---------- toast ----------
   let toastTimer = null;
@@ -95,12 +97,12 @@
   let sheetLock = false; // a card payment in progress can't be closed by tapping outside or Back
   let readerSheetOpen = false;
   function openSheet(kids, cls = "") {
-    readerSheetOpen = false;
+    readerSheetOpen = false; updateSheetOpen = false;
     body.replaceChildren(...kids.flat().filter(Boolean));
     dlg.className = `reg-sheet${cls ? ` ${cls}` : ""}`;
     if (!dlg.open) (dlg.showModal ? dlg.showModal() : dlg.setAttribute("open", ""));
   }
-  const closeSheet = () => { sheetLock = false; readerSheetOpen = false; if (dlg.open) dlg.close(); };
+  const closeSheet = () => { sheetLock = false; readerSheetOpen = false; updateSheetOpen = false; if (dlg.open) dlg.close(); };
   dlg.addEventListener("click", (e) => { if (e.target === dlg && !sheetLock) closeSheet(); });
   dlg.addEventListener("cancel", (e) => { if (sheetLock) e.preventDefault(); });
   const sheetH = (ic, text) => el("h2", { id: "reg-sheet-h", class: "reg-sheet-h", tabindex: "-1" }, ic ? icon(ic) : null, text);
@@ -261,6 +263,7 @@
     let e; try { e = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return; }
     if (e.type === "reader") { reader = { ...reader, ...e }; paintReader(); if (readerSheetOpen) readerSheet(); if (e.message && e.status === "disconnected") toast(e.message, 5000); }
     else if (e.type === "check") { if (checkHandler) checkHandler(e); }
+    else if (e.type === "update") onUpdate(e);
     else if (payHandler) payHandler(e);
   };
   function connectReader(simulated = false) {
@@ -301,6 +304,34 @@
     }
     openSheet([sheetH("nfc", "Card reader"), ...rows, ghost("Close", closeSheet)]);
     readerSheetOpen = true;
+  }
+
+  // ---------- updating the app (Updater.kt; Matt chose updates from GitHub, Dec 6, 2026) ----------
+  // Checked when the register opens and every 6 hours. A newer version shows an Update chip;
+  // updating waits until no sale is open, and Android's own Install screen does the rest.
+  function onUpdate(e) {
+    if (e.status === "checked") { update = e; paint(); if (updateSheetOpen) updateSheet(); return; }
+    if (e.status === "downloading") { updateProgress = e.progress || 0; if (updateSheetOpen) updateSheet(); return; }
+    if (e.status === "installing") { updateProgress = null; if (updateSheetOpen) updateSheet("Tap Install on the next screen. The register reopens on the new version."); return; }
+    if (e.status === "error") { updateProgress = null; if (updateSheetOpen) updateSheet(e.error || "Couldn't check for updates."); }
+  }
+  const checkUpdate = () => { if (native?.checkUpdate) native.checkUpdate(); };
+  function updateSheet(note = "") {
+    const busy = cart.length || getJ("reg.paying");
+    const rows = [];
+    if (!update) rows.push(el("p", { class: "reg-hint", text: "Checking GitHub for a newer version…" }));
+    else if (!update.available) rows.push(el("p", { class: "reg-hint", text: `This is the newest version (${update.current || ""}).` }));
+    else {
+      rows.push(el("p", { class: "reg-hint", text: `Version ${update.version} is ready. This tablet has ${update.current}. The Stripe key, PIN, cashier and today's log stay.` }));
+      if (updateProgress != null) rows.push(el("div", { class: "reg-progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(updateProgress * 100)) }, el("i", { style: `width:${Math.round(updateProgress * 100)}%` })));
+      else if (busy) rows.push(el("p", { class: "reg-warn", text: "Finish or clear the sale on the register first." }));
+      else rows.push(el("button", { type: "button", class: "btn btn-go reg-wide", onclick: () => { updateProgress = 0; updateSheet(); native.installUpdate(update.url); } }, icon("sync"), "Update now"));
+    }
+    if (note) rows.push(el("p", { class: "reg-warn", text: note }));
+    openSheet([sheetH("sync", "Update the register"), ...rows,
+      update && !update.available ? el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => { update = null; updateSheet(); checkUpdate(); } }, icon("refresh"), "Check again") : null,
+      ghost("Close", closeSheet)]);
+    updateSheetOpen = true;
   }
 
   // ---------- cashier ----------
@@ -511,6 +542,7 @@
       el("button", { type: "button", class: "reg-mrow", onclick: readerSheet }, icon("nfc"), el("span", { text: "Card reader" })),
       el("button", { type: "button", class: "reg-mrow", onclick: () => cashierSheet() }, icon("person"), el("span", { text: "Change cashier" })),
       el("button", { type: "button", class: "reg-mrow", onclick: () => { closeSheet(); loadItems(); loadOnLot(); flush(); toast("Prices and names refreshed"); } }, icon("refresh"), el("span", { text: "Refresh prices and names" })),
+      native?.checkUpdate ? el("button", { type: "button", class: "reg-mrow", onclick: () => { if (!update?.available) { update = null; checkUpdate(); } updateSheet(); } }, icon("sync"), el("span", { text: update?.available ? `Update to ${update.version}` : "Check for updates" })) : null,
       el("button", { type: "button", class: "reg-mrow", onclick: howSheet }, icon("info"), el("span", { text: "How it works" })),
       el("button", { type: "button", class: "reg-mrow", onclick: settingsGate }, icon("settings"), el("span", { text: "Settings (leaders)" })),
       el("p", { class: "reg-hint reg-ver", text: `${native ? `399 Register ${info.version || ""}` : "In a browser"} · ${stripe.mode === "live" ? "Live payments" : stripe.mode === "test" ? "Test mode" : "No Stripe key"}` }),
@@ -541,6 +573,7 @@
         el("button", { type: "button", id: "reg-reader", class: "reg-chip", onclick: readerSheet, "aria-label": "Card reader" }),
         el("button", { type: "button", id: "reg-cashier", class: `reg-chip reg-cashier${!cashier ? " need" : cashierOn() === false ? " warn" : ""}`, onclick: () => cashierSheet(), "aria-label": "Change cashier" },
           icon("person"), el("span", { text: cashier ? cashier.name : "Pick cashier" })),
+        update?.available ? el("button", { type: "button", id: "reg-update", class: "reg-chip reg-update", onclick: () => updateSheet(), "aria-label": `Update to version ${update.version}` }, icon("sync"), el("span", { text: "Update" })) : null,
         el("button", { type: "button", class: "reg-icon", onclick: menuSheet, "aria-label": "Menu" }, icon("more_vert"))));
 
     const inCart = (name) => cart.filter((x) => x.k === "item" && x.name === name).reduce((a, x) => a + x.qty, 0);
@@ -599,5 +632,7 @@
   if (native && stripe.keySet) connectReader(!!getJ("reg.simulated"));
   setInterval(loadOnLot, 2 * 60e3);
   setInterval(loadItems, 30 * 60e3);
+  checkUpdate();
+  setInterval(checkUpdate, 6 * 3600e3);
   window.__reg = { get state() { return { cart, cashier, reader, stripe }; } };
 })();

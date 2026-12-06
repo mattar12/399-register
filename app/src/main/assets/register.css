@@ -24,6 +24,7 @@ body.reg-page { max-width: none; height: 100vh; height: 100dvh; min-height: 0; p
 .reg-reader.ok { border-color: var(--go); background: color-mix(in srgb, var(--go) 30%, transparent); }
 .reg-reader.off { border-color: var(--gold); }
 .reg-reader.off .ms { color: var(--gold); }
+.reg-update { background: var(--gold); border-color: var(--gold); color: var(--on-gold); }
 .reg-cashier.need { background: var(--gold); border-color: var(--gold); color: var(--on-gold); }
 .reg-cashier.warn { border-color: var(--gold); }
 .reg-icon { width: var(--tap-min); height: var(--tap-min); border: 0; border-radius: 50%; background: transparent; color: var(--on-brand); display: grid; place-items: center; }

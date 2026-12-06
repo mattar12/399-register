@@ -54,6 +54,9 @@ const BRIDGE = ({ keySet }) => {
     charge: (sid, cents, summary) => { window.__app.calls.push(["charge", sid, cents, summary]); window.__app.pi = `pi_test${sid.slice(0, 8)}`; send({ type: "intent", pi: window.__app.pi }); send({ type: "prompt", text: "Tap, insert or swipe the card on the reader" }); },
     cancel: () => { window.__app.calls.push(["cancel"]); send({ type: "payment", status: "canceled" }); },
     // fake.paid: the PaymentIntents the test says the reader took (kept across a reload).
+    // Self update (Updater.kt): fake.update in localStorage says a newer release exists.
+    checkUpdate: () => { const v = localStorage.getItem("fake.update"); send({ type: "update", status: "checked", available: !!v, version: v || "1.0.test", current: "1.0.test", url: "https://github.com/mattar12/399-register/releases/download/v1.0.99/399-Register-1.0.99.apk" }); },
+    installUpdate: (url) => { window.__app.calls.push(["installUpdate", url]); send({ type: "update", status: "downloading", progress: 0.5 }); setTimeout(() => send({ type: "update", status: "installing" }), 60); },
     check: (pi) => { const paid = (JSON.parse(localStorage.getItem("fake.paid") || "[]")).includes(pi); send({ type: "check", pi, paid, amount: 0, brand: "visa", last4: "4242", status: paid ? "succeeded" : "requires_payment_method" }); },
   };
   window.__approve = () => send({ type: "payment", status: "succeeded", pi: window.__app.pi, brand: "mastercard", last4: "5100", paid: true });
@@ -225,5 +228,25 @@ test("Register: portrait tablet, a phone at 375 px, dark, and a plain browser wi
   await page.locator(".reg-card").click();
   await page.locator(".reg-done", { hasText: "Paid, record the sale" }).click();
   await page.waitForFunction(() => !(JSON.parse(localStorage.getItem("reg.salesq") || "[]")).length);
+  await ctx.close();
+});
+
+test("Register: a newer version on GitHub shows Update; it waits for an open sale, then hands the download to Android's installer", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  assert.equal(await page.locator("#reg-update").count(), 0, "no chip when this is the newest");
+  await page.evaluate(() => localStorage.setItem("fake.update", "1.0.99"));
+  await page.reload(); await page.waitForSelector("#reg-update");
+  await addTree(page, "Fraser", 100);
+  await page.locator("#reg-update").click();
+  assert.match(await page.locator("#reg-sheet .reg-warn").textContent(), /Finish or clear the sale/);
+  await page.screenshot({ animations: "disabled", path: `${OUT}07-update-960.png` });
+  await page.locator("#reg-sheet button", { hasText: "Close" }).click();
+  await page.locator(".reg-clear").click(); await page.locator(".reg-clear").click();
+  await page.locator("#reg-update").click();
+  await page.locator("#reg-sheet button", { hasText: "Update now" }).click();
+  await page.waitForSelector("text=Tap Install on the next screen");
+  assert.deepEqual(await page.evaluate(() => window.__app.calls.find((c) => c[0] === "installUpdate")), ["installUpdate", "https://github.com/mattar12/399-register/releases/download/v1.0.99/399-Register-1.0.99.apk"]);
+  await layout(page, "landscape with the update chip", 960);
+  assert.deepEqual(errors, []);
   await ctx.close();
 });

@@ -63,6 +63,7 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
     private val main = Handler(Looper.getMainLooper())
     private val prefs = activity.getSharedPreferences("register", Context.MODE_PRIVATE)
     private val stripe = StripeApi(activity)
+    val updater = Updater(activity)
     private var connectJob: Job? = null
     private var payJob: Job? = null
     @Volatile private var currentPi: String? = null
@@ -105,9 +106,31 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
 
     // ---------- settings ----------
     @JavascriptInterface fun status(): String = JSONObject().put("keySet", stripe.key.isNotBlank()).put("mode", stripe.mode).put("pinSet", stripe.pinSet).toString()
-    @JavascriptInterface fun info(): String = JSONObject().put("version", BuildConfig.VERSION_NAME).toString()
+    @JavascriptInterface fun info(): String = JSONObject().put("version", BuildConfig.VERSION_NAME).put("code", BuildConfig.VERSION_CODE).toString()
     @JavascriptInterface fun checkPin(pin: String): Boolean = stripe.checkPin(pin)
     @JavascriptInterface fun saveSettings(oldPin: String, key: String, newPin: String): String = stripe.save(oldPin, key, newPin).toString()
+
+    // ---------- updating the app from GitHub (Updater.kt) ----------
+    // Events: {type: "update", status: "checked", available, version, current} | {status: "downloading", progress}
+    // | {status: "installing"} | {status: "error", error}.
+    @JavascriptInterface
+    fun checkUpdate() {
+        activity.lifecycleScope.launch {
+            val r = try { withContext(Dispatchers.IO) { updater.check() } } catch (e: Exception) { JSONObject().put("error", "No internet") }
+            emit(r.put("type", "update").put("status", if (r.has("error")) "error" else "checked"))
+        }
+    }
+
+    @JavascriptInterface
+    fun installUpdate(url: String) {
+        activity.lifecycleScope.launch {
+            emit(JSONObject().put("type", "update").put("status", "downloading").put("progress", 0.0))
+            val r = try {
+                withContext(Dispatchers.IO) { updater.downloadAndInstall(url) { p -> emit(JSONObject().put("type", "update").put("status", "downloading").put("progress", p.toDouble())) } }
+            } catch (e: Exception) { JSONObject().put("error", "The download stopped. Check the Wi-Fi and try again.") }
+            emit(JSONObject().put("type", "update").put("status", if (r.has("error")) "error" else "installing").apply { if (r.has("error")) put("error", r.getString("error")) })
+        }
+    }
 
     // ---------- the reader ----------
     @JavascriptInterface

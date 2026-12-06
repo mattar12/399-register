@@ -26,5 +26,8 @@ Rules:
   isn't clocked in (409), the tablet keeps retrying, and after five the site records it flagged.
 - Card sales have no Undo (money moved): void in the tree lot app's Sales, refund in Stripe.
 - textContent only in register.js. 48 px tap targets or more; check 960x600, 600x960 and 375.
+- The repo mattar12/399-register is PUBLIC (so the app can update itself, Updater.kt). Never
+  commit a key, password or keystore. The release tag v1.0.<build> must stay that shape: the
+  app compares <build> with its versionCode.
 - After a change: run tests/register.e2e.mjs, push to mattar12/399-register, check the Actions
-  build is green, put the new APK in apk/.
+  build is green, put the new APK in apk/. The tablet picks it up through Update.

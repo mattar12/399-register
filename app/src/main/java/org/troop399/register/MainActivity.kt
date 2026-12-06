@@ -114,7 +114,7 @@ class MainActivity : AppCompatActivity() {
 
     fun requestPermissionsAgain() = runOnUiThread { askPermissions() }
 
-    override fun onResume() { super.onResume(); web.onResume() }
+    override fun onResume() { super.onResume(); web.onResume(); bridge.updater.resume() }
     override fun onPause() { web.onPause(); super.onPause() }
 
     companion object {

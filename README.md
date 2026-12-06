@@ -43,10 +43,24 @@ items, then **Card** or **Cash**.
 **Refunds and mistakes**: a leader voids the sale in the tree lot app's Sales; a card is
 refunded in the Stripe Dashboard > Payments. Cash sales have a 5 second Undo on the tablet.
 
+## Updating the app on the tablet
+
+The app updates itself from GitHub. When a newer build exists, a gold **Update** chip shows at
+the top (it checks when the register opens and every 6 hours; menu > Check for updates checks
+now). Tap it, then **Update now** (it waits until no sale is open). Android shows its own
+**Install** screen: tap Install. The first time only, Android asks to allow installs from 399
+Register: turn on **Allow from this source** and it carries on. The Stripe key, PIN, cashier
+and log stay. Android only accepts an update signed with the troop's key, so nothing else can
+install over the app.
+
+This needs the GitHub repo to be **public** (Matt chose that, Dec 6, 2026): the app reads its
+releases with no login. The repo holds no keys or passwords: the signing key is in GitHub
+secrets and the Stripe key only on the tablet. Never commit either.
+
 ## Building
 
 - Source of truth: this folder, `Tree Sales & Fundraising/399 Register App`. A copy is pushed
-  to the private GitHub repo **mattar12/399-register**; every push builds the APK on GitHub
+  to the public GitHub repo **mattar12/399-register**; every push builds the APK on GitHub
   (Actions tab) and attaches it to a Release named `v1.0.<build>`.
 - **Signing**: until the four repo secrets below are set, each build is signed with a throwaway
   key, and every new APK needs the old app uninstalled first (which clears the key and the
@@ -57,6 +71,7 @@ refunded in the Stripe Dashboard > Payments. Cash sales have a 5 second Undo on 
   and `REGISTER_KEY_PASSWORD` (the password in passwords.txt), `REGISTER_KEY_ALIAS` (`register`).
   Keep the key: once the tablet has an APK signed with it, only APKs signed with it install over it.
 - Only a change in this folder needs a new APK. Prices, people and sales come from the site.
+  Push, and the tablet offers the update within 6 hours (or at once from the menu).
 
 ## Tests
 
