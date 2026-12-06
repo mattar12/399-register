@@ -402,7 +402,7 @@
       ghost("Cancel the card payment", () => { giveUp(); closeSheet(); }),
     ], "pay");
   }
-  const cardText = (c) => `${c.brand ? c.brand[0].toUpperCase() + c.brand.slice(1) : "Card"}${c.last4 ? ` ···· ${c.last4}` : ""}`;
+  const cardText = (c) => `${c.brand ? c.brand[0].toUpperCase() + c.brand.slice(1) : "Card"}${c.last4 ? ` ending ${c.last4}` : ""}`;
   function cardDone(pay, e) {
     const card = { pi: e.pi || pay.pi, brand: e.brand || "", last4: e.last4 || "", ...(stripe.mode === "test" ? { test: true } : {}) };
     const sale = record("card", { card }, pay.lines, pay.sid);
