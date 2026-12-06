@@ -1,55 +1,68 @@
-# 399 Register (Android app for the tablet register)
+# 399 Register
 
-The tree lot's card register: the Galaxy Tab A 8.0 (SM-T290) plus a Stripe Reader M2 over
-Bluetooth. Built Dec 6, 2026.
+The Troop 399 tree lot's card register: a separate Android app for the Galaxy Tab A 8.0
+(SM-T290) with a Stripe Reader M2 over Bluetooth. Built Dec 6, 2026. **Nothing of it is on
+Netlify**, and the tree lot app (399trees.netlify.app) wasn't changed for it.
 
-## What it is
+## How it works
 
-- The app is a full screen window onto **https://399trees.netlify.app/register** (the
-  register page in `public/register.js`), plus the Stripe Terminal SDK for the card reader.
-- Everything the cashier sees is the web page. A change to the screen is a normal Netlify
-  deploy; the tablet picks it up on the next reload. **You only rebuild the app** for a new
-  Stripe SDK version, a new site address, or a change to how the reader is driven
-  (`ReaderBridge.kt`).
-- The app never holds a Stripe key. The page gets connection tokens and PaymentIntents from
-  `/api/register` (leader session), and the server checks every card sale with Stripe.
+- The register screen (`app/src/main/assets`: index.html, register.js, register.css) ships
+  inside the APK, with a copy of the tree lot app's styles and fonts (base.css, fonts/) so it
+  looks the same and opens with no internet.
+- It uses the tree lot site's existing public API, the same calls the phone's Sale Calculator
+  makes: **prices** (`/api/pos`, the timesheet's Pricing tab), **who's clocked in**
+  (`/api/clocked-in`, for the cashier picker) and **recording each sale** (`/api/sales`). Sales
+  show up in the tree lot app's Sales, the Sheet and the nightly email like any other.
+  (The app serves its screen at https://399trees.netlify.app/_register/ from the APK so those
+  calls work; that address doesn't exist on the real site.)
+- **Cards**: the app holds the Stripe key and does everything itself (StripeApi.kt,
+  ReaderBridge.kt): it makes the PaymentIntent, takes the card on the reader, and records the
+  sale only after Stripe says it's paid for the right amount. The card's brand and last 4 come
+  from Stripe and are kept in the tablet's own log (menu > Today on this tablet).
+- **Cash** works with no internet: sales wait on the tablet and send later. Cards need Wi-Fi.
 
-## Where the code lives
+## Setting up (each season, or a new tablet)
 
-- Source of truth: this `android/` folder in the 399 Tree Lot App folder.
-- A copy is pushed to the private GitHub repo **mattar12/399-register**. Every push builds the
-  APK on GitHub's servers (Actions tab), and attaches it to a Release named `v1.0.<build>`.
-- Signing: a fixed release key, `register.jks`, is in `399 Tree Lot App - not deployed/android-signing/`
-  with its passwords in `passwords.txt`. GitHub builds use it once these four repo secrets are
-  set (GitHub > 399-register > Settings > Secrets and variables > Actions):
-  `REGISTER_KEYSTORE_B64` (the .jks file in base64: in PowerShell,
-  `[Convert]::ToBase64String([IO.File]::ReadAllBytes("register.jks"))`), `REGISTER_KEYSTORE_PASSWORD`,
-  `REGISTER_KEY_PASSWORD` (both the password in passwords.txt) and `REGISTER_KEY_ALIAS` (`register`).
-  Without them a build is signed with a throwaway key, and each new APK needs the old app
-  uninstalled first (which logs the register out). **Keep the key**: once the tablet has an APK
-  signed with it, only APKs signed with it install over it.
+1. **Stripe**: the troop's Stripe account. Order a Stripe Reader M2 (Dashboard > Terminal > Shop).
+2. **Key**: Dashboard > Developers > API keys > **Create restricted key**, with **Terminal:
+   Write** and **PaymentIntents: Write**, nothing else. A restricted key can't move money out,
+   so a lost tablet is less of a problem: delete the key in Stripe. A test key (`rk_test_`,
+   `sk_test_`) uses a simulated reader and no real money; the register says TEST MODE.
+3. **Install** the APK on the tablet (the newest file in `apk/`, or GitHub > 399-register >
+   Releases). Allow installs from that source, then open **399 Register** and allow
+   **Location** (Android 11 needs it to find the Bluetooth reader). Keep Location on.
+4. In the app: menu (top right) > **Settings (leaders)**. Paste the key, pick a 4 digit
+   **settings PIN**, Save. The key stays on the tablet and is never shown again.
+5. Turn the reader on (press its button until the lights move), tap the reader chip, **Connect
+   reader**. The first connect may update the reader (a few minutes).
+6. Connect the tablet to the lot's Wi-Fi.
 
-## Installing on the tablet
+Each sale: the cashier taps their name (only people clocked in are listed), adds trees and
+items, then **Card** or **Cash**.
 
-1. On the tablet, open the latest APK link (GitHub repo > Releases, or the copy in
-   `399 Tree Lot App - not deployed/android-signing/`).
-2. Android asks to allow installs from that source: allow it, then Install.
-3. Open **399 Register**. Allow **Location** (Android 11 needs it to find Bluetooth readers).
-   Keep the tablet's Location setting **on**.
-4. A leader types their name and the leader PIN once (lasts 60 days).
-5. Turn the M2 on (press its button until the lights move), tap the reader chip at the top,
-   **Connect reader**. The first connect can install a reader update (a few minutes).
+**Refunds and mistakes**: a leader voids the sale in the tree lot app's Sales; a card is
+refunded in the Stripe Dashboard > Payments. Cash sales have a 5 second Undo on the tablet.
 
-## Each season
+## Building
 
-Nothing to rebuild. Check:
-- The Stripe key on the timesheet's Settings tab (CARD PAYMENTS). `sk_test_` is test mode,
-  `sk_live_` takes real cards.
-- Charge the M2 and the tablet. Unlock the register with the leader PIN again (sessions last
-  60 days, and a new PIN logs it out).
+- Source of truth: this folder, `Tree Sales & Fundraising/399 Register App`. A copy is pushed
+  to the private GitHub repo **mattar12/399-register**; every push builds the APK on GitHub
+  (Actions tab) and attaches it to a Release named `v1.0.<build>`.
+- **Signing**: until the four repo secrets below are set, each build is signed with a throwaway
+  key, and every new APK needs the old app uninstalled first (which clears the key and the
+  tablet's log). The permanent key is `register.jks` in `signing/` (kept out of the repo), with
+  its passwords in `signing/passwords.txt`. Add on GitHub > 399-register > Settings > Secrets
+  and variables > Actions: `REGISTER_KEYSTORE_B64` (the file in base64; PowerShell:
+  `[Convert]::ToBase64String([IO.File]::ReadAllBytes("register.jks"))`), `REGISTER_KEYSTORE_PASSWORD`
+  and `REGISTER_KEY_PASSWORD` (the password in passwords.txt), `REGISTER_KEY_ALIAS` (`register`).
+  Keep the key: once the tablet has an APK signed with it, only APKs signed with it install over it.
+- Only a change in this folder needs a new APK. Prices, people and sales come from the site.
 
-## Building by hand (only if GitHub is unavailable)
+## Tests
 
-Android Studio (Hedgehog or newer): open this folder, Build > Generate Signed APK, use
-`register.jks`. Or with the Android SDK and Gradle 8.14: `gradle assembleRelease` with the
-`REGISTER_*` environment variables set as in `.github/workflows/build.yml`.
+`tests/register.e2e.mjs` runs the register screen in a browser against the tree lot app's own
+test server (the "399 Tree Lot App" folder next to this one) with the app's bridge faked:
+cash, card with a decline and retry, cancel, an interrupted payment, first run settings and the
+PIN, and the layouts at 960 x 600, 600 x 960 and 375 px, light and dark. From this folder:
+`TZ=America/Chicago node --test tests/register.e2e.mjs`. Screenshots go to tests/output/.
+The Kotlin side is checked by the GitHub build; the reader itself only on the tablet.
