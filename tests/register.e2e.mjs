@@ -46,7 +46,7 @@ const BRIDGE = ({ keySet }) => {
     // The app lock (StripeApi.kt saveAppPin / checkAppPin).
     checkAppPin: (p) => !st.appPin || p === st.appPin,
     saveAppPin: (sp, p) => { if (st.pinSet && sp !== st.pin) return JSON.stringify({ ok: false, error: "Wrong settings PIN." }); if (p && !/^\d{4}$/.test(p)) return JSON.stringify({ ok: false, error: "The app PIN is 4 digits." }); st.appPin = p || ""; save(); return JSON.stringify({ ok: true, message: p ? "App PIN saved." : "App PIN off." }); },
-    setSandbox: (pin, on) => { if (st.pinSet && pin !== st.pin) return JSON.stringify({ ok: false, error: "Wrong settings PIN." }); st.sandbox = !!on; save(); window.__app.calls.push(["setSandbox", !!on]); send({ type: "reader", status: "disconnected", message: "Connect again" }); return JSON.stringify({ ok: true }); },
+    setSandbox: (pin, on) => { if (st.pinSet && pin !== st.pin) return JSON.stringify({ ok: false, error: "Wrong settings PIN." }); if (!on && !st.keySet) return JSON.stringify({ ok: false, error: "This tablet stays in the sandbox until a leader saves its own Stripe key above." }); st.sandbox = !!on; save(); window.__app.calls.push(["setSandbox", !!on]); send({ type: "reader", status: "disconnected", message: "Connect again" }); return JSON.stringify({ ok: true }); },
     saveTestKey: (pin, key) => { if (!/_test_/.test(key)) return JSON.stringify({ ok: false, error: "The sandbox only takes a test key (rk_test_ or sk_test_), so no real card can be charged." }); st.testKeySet = true; save(); return JSON.stringify({ ok: true }); },
     info: () => JSON.stringify({ version: "1.0.test" }),
     checkPin: (p) => !st.pinSet || p === st.pin,
@@ -64,7 +64,7 @@ const BRIDGE = ({ keySet }) => {
     cancel: () => { window.__app.calls.push(["cancel"]); send({ type: "payment", status: "canceled" }); },
     // fake.paid: the PaymentIntents the test says the reader took (kept across a reload).
     // Self update (Updater.kt): fake.update in localStorage says a newer release exists.
-    checkUpdate: () => { const v = localStorage.getItem("fake.update"); send({ type: "update", status: "checked", available: !!v, version: v || "1.0.test", current: "1.0.test", url: "https://github.com/mattar12/399-register/releases/download/v1.0.99/399-Register-1.0.99.apk" }); },
+    checkUpdate: () => { const v = localStorage.getItem("fake.update"); send({ type: "update", status: "checked", available: !!v, version: v || "1.0.test", current: "1.0.test", code: 99, ready: localStorage.getItem("fake.ready") === "1", url: "https://github.com/mattar12/399-register/releases/download/v1.0.99/399-Register-1.0.99.apk" }); },
     installUpdate: (url) => { window.__app.calls.push(["installUpdate", url]); send({ type: "update", status: "downloading", progress: 0.5 }); setTimeout(() => send({ type: "update", status: "installing" }), 60); },
     check: (pi) => { const paid = (JSON.parse(localStorage.getItem("fake.paid") || "[]")).includes(pi); send({ type: "check", pi, paid, amount: 0, brand: "visa", last4: "4242", status: paid ? "succeeded" : "requires_payment_method" }); },
   };
@@ -97,6 +97,8 @@ async function addTree(page, kind, dollars, tag = null) {
   await page.locator(".reg-add").click();
   if (tag) await page.locator("#reg-sheet .reg-tag", { hasText: new RegExp(`^${tag}`, "i") }).click();
   else await page.locator("#reg-tag-yes").click();
+  // The tree accessories question (Dec 6, 2026) shows when the site lists any: Done.
+  if (await page.locator("#reg-sheet[open] #reg-acc-done").count()) await page.locator("#reg-acc-done").click();
 }
 async function pickCashier(page, name) { await page.locator("#reg-cashier").click(); await page.locator(".reg-person", { hasText: name }).click(); }
 const leaderSales = async () => {
@@ -309,6 +311,8 @@ test("399 Trees: the tag check asks about the tag the price points to; another t
 
 test("399 Trees: a paid sale with a 10 ft+ tree asks about the VIP list: QR code, or their details sent to the site's VIP list", async () => {
   const { ctx, page, errors } = await tablet(LAND);
+  const vipSends = [];
+  page.on("response", async (r) => { if (r.url().includes("/api/vip")) vipSends.push([r.status(), await r.text().catch(() => "")]); });
   await clockIn(page.request, "Vic Vipper", "adult");
   await page.reload(); await page.waitForSelector(".reg-item");
   await pickCashier(page, "Vic Vipper");
@@ -350,7 +354,7 @@ test("399 Trees: a paid sale with a 10 ft+ tree asks about the VIP list: QR code
     v = (list.rows || list.vips || list.list || []).find((x) => x.name === "Gwen Giant");
     if (!v) await new Promise((ok) => setTimeout(ok, 250));
   }
-  assert.ok(v, "Gwen is on the VIP list");
+  assert.ok(v, `Gwen is on the VIP list (the tablet's sends: ${JSON.stringify(vipSends)})`);
   assert.equal(v.addedBy, "Vic Vipper");
   assert.match(v.tree || "", /10–11 ft Fraser/);
   assert.deepEqual(errors, []);
@@ -599,6 +603,8 @@ const EXTRA = [
   { name: "Swag", price: 25, category: "Decorative" }, { name: "Jingle Bell Swag", price: 35, category: "Decorative" },
   { name: "Pine Swag", price: 20, category: "Decorative" }, { name: "Tree Disposal", price: 25, category: "End of Season" },
 ];
+const ADDONS = [...EXTRA, { name: "Tree stand", price: 20, category: "Tree Accessory" }, { name: "Wrap", price: 5, category: "Tree Accessory" },
+  { name: "Wreath (Small)", price: 35, category: "Wreaths" }, { name: "Wreath Hanger", price: 5, category: "Wreaths" }];
 
 test("399 Trees: every swag is one button that asks which; a Misc item takes a note that reaches the site", async () => {
   for (const [size, w, name] of [[LAND, 960, "960"], [PHONE, 375, "375"]]) {
@@ -685,6 +691,76 @@ test("399 Trees: the pickup questions fit at 600 and 375", async () => {
     await page.screenshot({ animations: "disabled", path: `${OUT}26-after-both-${name}.png` });
     await page.locator("#reg-disp button", { hasText: "Show the QR code" }).click();
     await layout(page, `pickup QR ${name}`, w);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+test("399 Trees: a tester's copy with no key of its own stays in the sandbox; the built-in test key needs no typing", async () => {
+  const { ctx, page, errors } = await tablet(LAND, { keySet: false });
+  await page.evaluate(() => localStorage.setItem("fake.app", JSON.stringify({ keySet: false, mode: "", pinSet: true, pin: "2468", sandbox: true, testKeySet: true })));
+  await page.reload(); await page.waitForSelector("#reg-sbx-bar");
+  assert.equal(await page.evaluate(() => window.__reg.state.stripe.keySet), true, "cards work in the sandbox with the built-in key");
+  await page.locator(".reg-icon[aria-label='Menu']").click();
+  await page.locator(".reg-mrow", { hasText: "Settings" }).click();
+  for (const d of "2468") await page.locator("#reg-sheet .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
+  await page.locator("#reg-sbx-flip").click();
+  assert.match(await page.locator("#reg-sheet .reg-warn").textContent(), /stays in the sandbox/);
+  assert.equal(await page.evaluate(() => window.__reg.state.sandbox), true);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: an update downloaded in the background says Install now and goes straight to Android's installer", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await page.evaluate(() => { localStorage.setItem("fake.update", "1.0.99"); localStorage.setItem("fake.ready", "1"); });
+  await page.reload(); await page.waitForSelector("#reg-update");
+  await page.locator("#reg-update").click();
+  assert.match(await page.locator("#reg-update-go").textContent(), /Install now/);
+  assert.match(await page.locator("#reg-sheet").textContent(), /downloaded and ready/);
+  await page.locator("#reg-update-go").click();
+  await page.waitForSelector("text=Tap Install on the next screen, then Open.");
+  assert.deepEqual(await page.evaluate(() => window.__app.calls.find((c) => c[0] === "installUpdate")), ["installUpdate", "https://github.com/mattar12/399-register/releases/download/v1.0.99/399-Register-1.0.99.apk"]);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: after a tree, the tree accessories to add; after a wreath, a hanger unless there's one per wreath", async () => {
+  for (const [size, w, name] of [[LAND, 960, "960"], [PHONE, 375, "375"]]) {
+    const { ctx, page, errors } = await tablet(size);
+    await withItems(page, ADDONS);
+    await page.reload(); await page.waitForSelector(".reg-item");
+    await page.locator(".reg-tree-fraser").click(); for (const d of "95") await key(page, d); await page.locator(".reg-add").click();
+    await page.locator("#reg-tag-yes").click();
+    await page.waitForSelector("#reg-acc");
+    assert.deepEqual(await page.locator("#reg-acc .reg-item-n").allTextContents(), ["Tree Disposal", "Tree stand", "Wrap"], "the accessories and tree disposal");
+    await page.locator("#reg-acc .reg-item", { hasText: "Tree stand" }).click();
+    await page.locator("#reg-acc .reg-item", { hasText: "Wrap" }).click();
+    await page.locator("#reg-acc .reg-item", { hasText: "Wrap" }).click();
+    assert.match(await page.locator("#reg-acc .reg-item", { hasText: "Wrap" }).textContent(), /×2/, "the sheet stays up and counts");
+    await layout(page, `accessories ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}27-accessories-${name}.png` });
+    await page.locator("#reg-acc-done").click();
+    // A wreath: asked for a hanger; yes adds one; a second wreath asks again; a hanger already there for each, no.
+    await page.locator(".reg-item", { hasText: "Wreath (Small)" }).click();
+    await page.waitForSelector("#reg-hanger-yes");
+    await layout(page, `hanger ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}28-hanger-${name}.png` });
+    await page.locator("#reg-hanger-yes").click();
+    await page.locator(".reg-item", { hasText: "Wreath (Small)" }).click();
+    await page.waitForSelector("#reg-hanger-yes");
+    await page.locator("#reg-sheet button", { hasText: "No thanks" }).click();
+    await page.locator(".reg-item", { hasText: "Wreath Hanger" }).click();
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator("#reg-sheet[open] #reg-hanger-yes").count(), 0, "a hanger itself never asks");
+    const cart = await page.evaluate(() => Object.fromEntries(JSON.parse(localStorage.getItem("reg.cart")).map((x) => [x.name, x.qty])));
+    assert.deepEqual(cart, { Fraser: 1, "Tree stand": 1, Wrap: 2, "Wreath (Small)": 2, "Wreath Hanger": 2 });
+    // With a hanger for every wreath, another hanger-less ask doesn't come.
+    await page.evaluate(() => { const c = JSON.parse(localStorage.getItem("reg.cart")); c.find((x) => x.name === "Wreath Hanger").qty = 3; localStorage.setItem("reg.cart", JSON.stringify(c)); });
+    await page.reload(); await page.waitForSelector(".reg-item");
+    await page.locator(".reg-item", { hasText: "Wreath (Small)" }).click();
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator("#reg-sheet[open] #reg-hanger-yes").count(), 0, "3 hangers for 3 wreaths: no question");
     assert.deepEqual(errors, []);
     await ctx.close();
   }

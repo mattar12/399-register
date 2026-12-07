@@ -37,6 +37,9 @@ file carries that header; new files get it too.
   wants to join the VIP tree list: show the QR code (the site's /join code, a copy in the app)
   or type their name, cell and email. It's added to the site's VIP list as added by the cashier.
 - **Tip**: in Misc, typed like a Misc item, recorded as the item "Tip".
+- **Add-ons**: after each tree, "Anything for the tree?" lists the site's Tree Accessory items and
+  Tree Disposal to tap (tap again for another), then Done. After a wreath, "Wreath hanger?" unless
+  the sale already has a hanger for every wreath. Both follow the site's price list.
 - **Misc note**: a Misc item has an optional "What's it for?" box; the sale records it as
   "Misc: <note>".
 - **Swag**: every item with "swag" in its name is one Swag button (showing the price range);
@@ -53,6 +56,13 @@ file carries that header; new files get it too.
   written in the code, because the GitHub repo is public). The app opens locked, and locks again
   after 30 minutes with no taps or 2 minutes in the background, never during a card payment.
   Five wrong tries wait 30 seconds. Settings > Turn the app PIN off removes it.
+- **Sandbox key built in**: the sandbox's Stripe TEST key comes from the GitHub secret
+  `STRIPE_SANDBOX_KEY` when GitHub builds the app, so testers never type a key. The build refuses
+  anything but a test key, because anyone with the APK can read what's built in: a live key is
+  only ever typed on the tablet. A tablet with no key of its own starts in the sandbox and can't
+  leave it until a leader saves the tablet's own Stripe key, so a tester's copy never records a
+  real sale. To change the built-in key: GitHub > the repo > Settings > Secrets and variables >
+  Actions > STRIPE_SANDBOX_KEY, then push any change (or re-run the build).
 - **Sandbox** (Settings, behind the settings PIN): for testing and next season's changes. While
   it's on, sales and VIP sign-ups stay on the tablet (menu > Today in the sandbox, with Clear)
   and never reach the site, and cards use the sandbox's own Stripe **test** key (Settings; live
@@ -89,7 +99,10 @@ refunded in the Stripe Dashboard > Payments. Cash sales have a 5 second Undo on 
 The app updates itself from GitHub. When a newer build exists, a gold **Update** chip shows at
 the top (it checks when the register opens and every 6 hours; menu > Check for updates checks
 now). Tap it, then **Update now** (it waits until no sale is open). Android shows its own
-**Install** screen: tap Install. The first time only, Android asks to allow installs from 399
+**Install** screen: tap Install, then Open. The new build downloads in the background as soon
+as the app sees it, so by the time anyone taps Update it's usually already here ("Install now").
+To stop Android's "scan this app?" prompt on each update, turn off Play Store > profile > Play
+Protect > gear > Scan apps with Play Protect (and Improve harmful app detection) on the tablet. The first time only, Android asks to allow installs from 399
 Trees: turn on **Allow from this source** and it carries on. The Stripe key, PIN, cashier
 and log stay. Android only accepts an update signed with the troop's key, so nothing else can
 install over the app.

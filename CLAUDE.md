@@ -33,6 +33,13 @@ Rules:
   while stripe.sandbox is on, record() never queues for the site (reg.sbx.log), VIP adds stay in
   reg.sbx.vip, and StripeApi uses the separate test-only key. Anything new that writes to the
   site must check sandboxOn() first.
+- The sandbox's Stripe key is built in from the GitHub secret STRIPE_SANDBOX_KEY (app/build.gradle.kts
+  accepts test keys only: the APK is public). StripeApi.sandbox defaults ON for a tablet with no
+  key of its own, and setSandbox(off) is refused without one. Never build in a live key.
+- Updates download in the background (Updater.prefetch: .part file, renamed when whole, must be
+  this package, the named versionCode and our signing key); Update then opens Android's installer.
+- Add-ons: addOnsSheet() after each tree (category /accessor/ items and Tree Disposal),
+  hangerAsk() after a wreath while hangers < wreaths. Both read the site's price list.
 - App PIN (Matt chose 1225): set on the tablet, stored as a salted hash (StripeApi.kt). Never
   put the PIN itself in this repo: it's public.
 - The page (app/src/main/assets) is served by MainActivity at https://399trees.netlify.app/_register/

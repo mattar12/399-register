@@ -28,8 +28,14 @@ class StripeApi(context: Context) {
 
     // ---------- settings: the keys, sandbox and the settings PIN ----------
     val mainKey: String get() = prefs.getString("key", "") ?: ""
-    val testKey: String get() = prefs.getString("testKey", "") ?: ""
-    val sandbox: Boolean get() = prefs.getBoolean("sandbox", false)
+    // The sandbox key: one a leader saved on this tablet, else the one built into the app from
+    // the GitHub secret (BuildConfig.SANDBOX_KEY, test keys only), so testers never type one.
+    val savedTestKey: String get() = prefs.getString("testKey", "") ?: ""
+    val testKey: String get() = savedTestKey.ifBlank { BuildConfig.SANDBOX_KEY }
+    // A tablet with no key of its own and a built-in sandbox key starts in the sandbox, so a
+    // tester's copy never records to the real season (Matt, Dec 6, 2026, about sending the APK to
+    // testers). Once switched, the saved choice wins.
+    val sandbox: Boolean get() = prefs.getBoolean("sandbox", mainKey.isBlank() && BuildConfig.SANDBOX_KEY.isNotBlank())
     // The key in use: the test key in sandbox, else the main one.
     val key: String get() = if (sandbox) testKey else mainKey
     val mode: String get() = modeOf(key)
@@ -79,6 +85,8 @@ class StripeApi(context: Context) {
     // On or off, behind the settings PIN.
     fun setSandbox(pin: String, on: Boolean): JSONObject {
         if (!checkPin(pin)) return err("Wrong settings PIN.")
+        // Leaving the sandbox means real sales: only on a tablet with its own Stripe key saved.
+        if (!on && mainKey.isBlank()) return err("This tablet stays in the sandbox until a leader saves its own Stripe key above.")
         prefs.edit().putBoolean("sandbox", on).apply()
         return JSONObject().put("ok", true).put("message", if (on) "Sandbox on. Nothing goes to the tree lot's records." else "Sandbox off. Sales are recorded again.")
     }

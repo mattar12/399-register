@@ -59,6 +59,10 @@
 //   it on the tablet. The answers go to that form's own sheet, not this app.
 //   Misc note (same day: "When adding a misc item, add a place for a note to say what the sale was
 //   for"): optional; the line is named "Misc: <note>" so the note shows on the site's Sales.
+//   Add-ons (same day: "When a tree is entered, pop up a box with the tree accessories and ask if
+//   they need to add any of those on their order. When a wreath is added, ask if they need a
+//   wreath hanger"): after each tree, the site's Tree Accessory items (and Tree Disposal) to tap;
+//   after a wreath, Add a wreath hanger? unless the sale already has one per wreath.
 //   VIP list: "If a sale includes a tree 10ft+ (based on the sku), display a question asking if
 //   the customer would like to be added to our VIP tree list. If yes, offer the qr code, or the
 //   form to enter customer details." Asked once the sale is paid. The QR is the site's /join
@@ -380,7 +384,7 @@
   function onUpdate(e) {
     if (e.status === "checked") { update = e; paint(); if (updateSheetOpen) updateSheet(); return; }
     if (e.status === "downloading") { updateProgress = e.progress || 0; if (updateSheetOpen) updateSheet(); return; }
-    if (e.status === "installing") { updateProgress = null; if (updateSheetOpen) updateSheet("Tap Install on the next screen. The register reopens on the new version."); return; }
+    if (e.status === "installing") { updateProgress = null; if (updateSheetOpen) updateSheet("Tap Install on the next screen, then Open."); return; }
     if (e.status === "error") { updateProgress = null; if (updateSheetOpen) updateSheet(e.error || "Couldn't check for updates."); }
   }
   const checkUpdate = () => { if (native?.checkUpdate) native.checkUpdate(); };
@@ -390,10 +394,12 @@
     if (!update) rows.push(el("p", { class: "reg-hint", text: "Checking GitHub for a newer version…" }));
     else if (!update.available) rows.push(el("p", { class: "reg-hint", text: `This is the newest version (${update.current || ""}).` }));
     else {
-      rows.push(el("p", { class: "reg-hint", text: `Version ${update.version} is ready. This tablet has ${update.current}. The Stripe key, PIN, cashier and today's log stay.` }));
+      rows.push(el("p", { class: "reg-hint", text: `Version ${update.version} is ${update.ready ? "downloaded and ready" : "out"}. This tablet has ${update.current}. The Stripe key, PIN, cashier and today's log stay.` }));
       if (updateProgress != null) rows.push(el("div", { class: "reg-progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(updateProgress * 100)) }, el("i", { style: `width:${Math.round(updateProgress * 100)}%` })));
       else if (busy) rows.push(el("p", { class: "reg-warn", text: "Finish or clear the sale on the register first." }));
-      else rows.push(el("button", { type: "button", class: "btn btn-go reg-wide", onclick: () => { updateProgress = 0; updateSheet(); native.installUpdate(update.url); } }, icon("sync"), "Update now"));
+      // Downloaded already (in the background): Android's Install screen comes up at once.
+      else rows.push(el("button", { type: "button", id: "reg-update-go", class: "btn btn-go reg-wide", onclick: () => { updateProgress = update.ready ? null : 0; updateSheet(update.ready ? "Opening Android's Install screen…" : ""); native.installUpdate(update.url, update.code || 0); } }, icon("sync"), update.ready ? "Install now" : "Update now"));
+      if (!busy && updateProgress == null) rows.push(el("p", { class: "reg-hint", text: "Android then asks: tap Install, then Open." }));
     }
     if (note) rows.push(el("p", { class: "reg-warn", text: note }));
     openSheet([sheetH("sync", "Update 399 Trees"), ...rows,
@@ -458,7 +464,7 @@
     // Misc: an optional note saying what it was for, kept in the item's name (the site keeps 40 characters).
     const note = kind === "Misc" ? el("input", { type: "text", id: "reg-misc-note", maxlength: "34", autocomplete: "off", autocapitalize: "sentences", placeholder: "Example: hand-tied bow" }) : null;
     const nameOf = () => (note && note.value.trim() ? `Misc: ${note.value.trim().replace(/\s+/g, " ").slice(0, 34)}` : kind);
-    const addPlain = () => { const name = isTree ? kind : nameOf(); add({ k: isTree ? "tree" : "item", name, each: dollars * 100 }); closeSheet(); toast(`${isTree ? label : name}, ${money(dollars * 100)}, added`); };
+    const addPlain = () => { const name = isTree ? kind : nameOf(); add({ k: isTree ? "tree" : "item", name, each: dollars * 100 }); closeSheet(); toast(`${isTree ? label : name}, ${money(dollars * 100)}, added`); if (isTree) addOnsSheet(); };
     // A tree goes on to the tag check when the SKUs are here; without them (never loaded) it's
     // added by price alone and the site sorts it, as before.
     const next = isTree && skusOf(kind).length;
@@ -476,6 +482,7 @@
       add({ k: "tree", name: kind, each: dollars * 100, size: x.size, tag: x.tag });
       closeSheet();
       toast(`${kind} ${x.size}, ${tagWords(x.tag)} tag, ${money(dollars * 100)}, added`);
+      addOnsSheet();
     };
     const others = skusOf(kind).filter((x) => x !== want);
     openSheet([
@@ -491,6 +498,37 @@
       el("button", { type: "button", id: "reg-tag-unsure", class: "btn btn-ghost reg-wide", onclick: () => addSku(want) }, icon("help"), `Not sure: use ${tagWords(want.tag)}`),
       el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => priceSheet(kind, true) }, icon("arrow_back"), "Change the price"),
     ], "wide");
+  }
+
+  // ---------- add-ons: tree accessories, wreath hangers ----------
+  // The site's own items, so a new accessory or price on its price list shows here by itself.
+  const isAccessory = (x) => /accessor/i.test(x.category || "") || /dispos/i.test(x.name);
+  const itemCount = (name) => cart.filter((x) => x.k === "item" && x.name === name).reduce((a, x) => a + x.qty, 0);
+  function addOnsSheet() {
+    const list = items.filter(isAccessory);
+    if (!list.length) return;
+    openSheet([sheetH("park", "Anything for the tree?"),
+      el("p", { class: "reg-hint", text: "Ask if they need any of these. Tap to add; tap again for another." }),
+      el("div", { id: "reg-acc", class: "reg-items reg-swags" }, list.map((x) => {
+        const n = itemCount(x.name);
+        return el("button", { type: "button", class: `reg-item${n ? " in" : ""}`, onclick: () => { add({ k: "item", name: x.name, each: cents(x.price) }); addOnsSheet(); }, "aria-label": `Add ${x.name}, ${money(cents(x.price))}${n ? `, ${n} in this sale` : ""}` },
+          el("span", { class: "reg-item-n", text: x.name }), el("span", { class: "reg-item-p", text: money(cents(x.price)) }),
+          n ? el("span", { class: "reg-item-q", "aria-hidden": "true", text: `×${n}` }) : null);
+      })),
+      el("button", { type: "button", id: "reg-acc-done", class: "btn btn-go reg-wide", onclick: closeSheet }, icon("check"), "Done")], "wide");
+  }
+  // A wreath was just added: a hanger, unless the sale already has one for every wreath.
+  function hangerAsk(x) {
+    const hanger = items.find((y) => /hanger/i.test(y.name));
+    if (!hanger || !/wreath/i.test(x.name) || /hanger/i.test(x.name)) return;
+    const wreaths = cart.filter((y) => y.k === "item" && /wreath/i.test(y.name) && !/hanger/i.test(y.name)).reduce((a, y) => a + y.qty, 0);
+    if (itemCount(hanger.name) < wreaths) {
+      openSheet([sheetH("sell", "Wreath hanger?"),
+        el("p", { class: "reg-hint", text: `Do they need a wreath hanger? ${money(cents(hanger.price))}.` }),
+        el("div", { class: "reg-vip-b" },
+          el("button", { type: "button", id: "reg-hanger-yes", class: "btn btn-go", onclick: () => { add({ k: "item", name: hanger.name, each: cents(hanger.price) }); closeSheet(); toast(`${hanger.name}, ${money(cents(hanger.price))}, added`); } }, icon("add"), `Add a hanger, ${money(cents(hanger.price))}`),
+          el("button", { type: "button", class: "btn btn-ghost", onclick: closeSheet }, "No thanks"))], "wide");
+    }
   }
 
   // ---------- swag: which one ----------
@@ -782,12 +820,13 @@
     const key = el("input", { type: "password", id: "reg-key", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: stripe.keySet ? "Saved. Paste a new key to replace it" : "rk_live_… or sk_test_…" });
     const newPin = el("input", { type: "password", id: "reg-newpin", inputmode: "numeric", maxlength: "4", autocomplete: "off", placeholder: stripe.pinSet ? "Leave blank to keep it" : "4 digits" });
     const appPin = el("input", { type: "password", id: "reg-apppin", inputmode: "numeric", maxlength: "4", autocomplete: "off", placeholder: stripe.appPinSet ? "Set. Type a new one to change it" : "4 digits" });
-    const testKey = el("input", { type: "password", id: "reg-testkey", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: stripe.testKeySet ? "Saved. Paste a new one to replace it" : "rk_test_… or sk_test_…" });
+    const testKey = el("input", { type: "password", id: "reg-testkey", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: stripe.testKeyBuiltIn ? "Built into the app. Nothing to type" : stripe.testKeySet ? "Saved. Paste a new one to replace it" : "rk_test_… or sk_test_…" });
     const sbx = sandboxOn();
     // Sandbox can't change mid sale: a sale or a card in flight belongs to the mode it started in.
     const busy = cart.length || getJ("reg.paying");
     const flip = () => {
       if (busy) { err.textContent = "Finish or clear the sale on the register first."; err.hidden = false; return; }
+      if (sbx && native && !stripe.mainMode) { err.textContent = "This tablet stays in the sandbox until a leader saves its own Stripe key above."; err.hidden = false; return; }
       if (native) {
         reconnectAfter = true;
         const r = fromApp(() => native.setSandbox(pin, !sbx), { ok: false, error: "The app didn't answer." });
@@ -815,7 +854,8 @@
       el("div", { class: `reg-sbx-card${sbx ? " on" : ""}` },
         el("div", { class: "reg-sbx-h" }, icon("bolt"), el("div", {}, el("strong", { text: `Sandbox ${sbx ? "is on" : "is off"}` }),
           el("span", { text: "For testing and next season's changes. While it's on, sales and VIP sign-ups stay on this tablet and never reach the tree lot's records, and cards use the test key below (no real money)." }))),
-        el("label", { class: "field" }, el("span", { text: "Stripe test key for the sandbox" }), testKey),
+        // Built in (GitHub secret STRIPE_SANDBOX_KEY): the field only replaces it on this tablet.
+        el("label", { class: "field" }, el("span", { text: stripe.testKeyBuiltIn ? "Stripe test key (built in)" : "Stripe test key for the sandbox" }), testKey),
         stripe.pinSet || !native ? el("button", { type: "button", id: "reg-sbx-flip", class: `btn ${sbx ? "btn-go" : "btn-ghost"} reg-wide`, onclick: flip }, icon("bolt"), sbx ? "Turn sandbox off" : "Turn sandbox on") : el("p", { class: "reg-hint", text: "Save a settings PIN first." })),
       err,
       el("button", { type: "button", class: "btn btn-go reg-wide", onclick: () => {
@@ -925,7 +965,7 @@
     const treeN = (k) => cart.filter((x) => x.k === "tree" && x.name === k).reduce((a, x) => a + x.qty, 0);
     const btn = (x) => {
       const n = inCart(x.name);
-      return longPress(el("button", { type: "button", class: `reg-item${n ? " in" : ""}`, onclick: () => { if (!justPressed()) add({ k: "item", name: x.name, each: cents(x.price) }); }, "aria-label": `Add ${x.name}, ${money(cents(x.price))}${n ? `, ${n} in this sale. Press and hold to take one off` : ""}` },
+      return longPress(el("button", { type: "button", class: `reg-item${n ? " in" : ""}`, onclick: () => { if (justPressed()) return; add({ k: "item", name: x.name, each: cents(x.price) }); hangerAsk(x); }, "aria-label": `Add ${x.name}, ${money(cents(x.price))}${n ? `, ${n} in this sale. Press and hold to take one off` : ""}` },
         el("span", { class: "reg-item-n", text: x.name }), el("span", { class: "reg-item-p", text: money(cents(x.price)) }),
         n ? el("span", { class: "reg-item-q", "aria-hidden": "true", text: `×${n}` }) : null), () => takeOne(x.name));
     };

@@ -112,7 +112,7 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
 
     // ---------- settings ----------
     @JavascriptInterface fun status(): String = JSONObject().put("keySet", stripe.key.isNotBlank()).put("mode", stripe.mode).put("pinSet", stripe.pinSet)
-        .put("sandbox", stripe.sandbox).put("testKeySet", stripe.testKey.isNotBlank()).put("appPinSet", stripe.appPinSet).put("mainMode", if (stripe.mainKey.contains("_live_")) "live" else if (stripe.mainKey.isNotBlank()) "test" else "").toString()
+        .put("sandbox", stripe.sandbox).put("testKeySet", stripe.testKey.isNotBlank()).put("testKeyBuiltIn", stripe.savedTestKey.isBlank() && BuildConfig.SANDBOX_KEY.isNotBlank()).put("appPinSet", stripe.appPinSet).put("mainMode", if (stripe.mainKey.contains("_live_")) "live" else if (stripe.mainKey.isNotBlank()) "test" else "").toString()
     @JavascriptInterface fun info(): String = JSONObject().put("version", BuildConfig.VERSION_NAME).put("code", BuildConfig.VERSION_CODE).toString()
     @JavascriptInterface fun checkPin(pin: String): Boolean = stripe.checkPin(pin)
     @JavascriptInterface fun saveSettings(oldPin: String, key: String, newPin: String): String {
@@ -145,22 +145,30 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
     }
 
     // ---------- updating the app from GitHub (Updater.kt) ----------
-    // Events: {type: "update", status: "checked", available, version, current} | {status: "downloading", progress}
-    // | {status: "installing"} | {status: "error", error}.
+    // Events: {type: "update", status: "checked", available, version, current, ready} |
+    // {status: "downloading", progress} | {status: "installing"} | {status: "error", error}.
+    // A newer build is downloaded in the background as soon as it's seen (Matt, Dec 6, 2026:
+    // "make updates smoother"), and "checked" comes again with ready: true when it's in hand.
+    @Volatile private var prefetching = false
     @JavascriptInterface
     fun checkUpdate() {
         activity.lifecycleScope.launch {
             val r = try { withContext(Dispatchers.IO) { updater.check() } } catch (e: Exception) { JSONObject().put("error", "No internet") }
-            emit(r.put("type", "update").put("status", if (r.has("error")) "error" else "checked"))
+            emit(JSONObject(r.toString()).put("type", "update").put("status", if (r.has("error")) "error" else "checked"))
+            if (r.optBoolean("available") && !r.optBoolean("ready") && !prefetching) {
+                prefetching = true
+                val f = try { withContext(Dispatchers.IO) { updater.prefetch(r.getString("url"), r.getInt("code")) } } catch (e: Exception) { null } finally { prefetching = false }
+                if (f != null) emit(r.put("ready", true).put("type", "update").put("status", "checked"))
+            }
         }
     }
 
     @JavascriptInterface
-    fun installUpdate(url: String) {
+    fun installUpdate(url: String, code: Int) {
         activity.lifecycleScope.launch {
             emit(JSONObject().put("type", "update").put("status", "downloading").put("progress", 0.0))
             val r = try {
-                withContext(Dispatchers.IO) { updater.downloadAndInstall(url) { p -> emit(JSONObject().put("type", "update").put("status", "downloading").put("progress", p.toDouble())) } }
+                withContext(Dispatchers.IO) { updater.downloadAndInstall(url, code) { p -> emit(JSONObject().put("type", "update").put("status", "downloading").put("progress", p.toDouble())) } }
             } catch (e: Exception) { JSONObject().put("error", "The download stopped. Check the Wi-Fi and try again.") }
             emit(JSONObject().put("type", "update").put("status", if (r.has("error")) "error" else "installing").apply { if (r.has("error")) put("error", r.getString("error")) })
         }

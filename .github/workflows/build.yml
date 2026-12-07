@@ -32,6 +32,9 @@ jobs:
           REGISTER_KEYSTORE_PASSWORD: ${{ secrets.REGISTER_KEYSTORE_PASSWORD }}
           REGISTER_KEY_ALIAS: ${{ secrets.REGISTER_KEY_ALIAS }}
           REGISTER_KEY_PASSWORD: ${{ secrets.REGISTER_KEY_PASSWORD }}
+          # The sandbox's Stripe TEST key (app/build.gradle.kts refuses anything else). Optional:
+          # without it the app builds as before and the key is typed in Settings.
+          STRIPE_SANDBOX_KEY: ${{ secrets.STRIPE_SANDBOX_KEY }}
         run: gradle --no-daemon assembleRelease
       - name: Name the APK
         run: cp app/build/outputs/apk/release/app-release.apk "399-Trees-1.0.${GITHUB_RUN_NUMBER}.apk"

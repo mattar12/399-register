@@ -22,6 +22,15 @@ android {
         targetSdk = 35
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
+        // The sandbox's Stripe key, built in so testers never type one (Matt, Dec 6, 2026: "Can you
+        // save the stripe keys (sandbox key for now)? They are hard to get on the tablet and the
+        // end user doesn't need to have that ability"; "I don't want to send that to everyone that
+        // is testing the app"). It comes from the GitHub secret STRIPE_SANDBOX_KEY at build time,
+        // never from this public repo. Only a TEST key is accepted: anyone with the APK can read
+        // what's built in, so a live key must never go this way (it stays typed on the tablet).
+        val sandboxKey = (System.getenv("STRIPE_SANDBOX_KEY") ?: "").trim()
+            .takeIf { Regex("^(sk|rk)_test_[A-Za-z0-9]{16,250}$").matches(it) } ?: ""
+        buildConfigField("String", "SANDBOX_KEY", "\"$sandboxKey\"")
     }
 
     // The release key lives in GitHub secrets (see README.md); without it (a local build) the
