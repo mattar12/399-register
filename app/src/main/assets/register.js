@@ -30,7 +30,9 @@
 //   color that is expected based on that price range. If it is not, the user can select a new
 //   tag color." The SKU whose range holds the price (else the nearest, the site's own rule) is
 //   asked about; any other SKU of that kind can be picked instead. The line carries its size
-//   and tag, and the site takes the tree off that size's inventory.
+//   and tag, and the site takes the tree off that size's inventory. Not sure? The suggested tag
+//   is used (same day: "if the user is unsure, then they should just assume the suggested tag is
+//   correct").
 //   Tip (Matt, Dec 6, 2026: "we need to add a 'Tip' item also for when customers give us a tip"):
 //   a typed amount like Misc, recorded as the item "Tip".
 //   Cashier (same day: "the cashier can only be an adult. Choose from adults that are currently
@@ -478,13 +480,15 @@
     const others = skusOf(kind).filter((x) => x !== want);
     openSheet([
       sheetH("sell", `${kind} tree · ${money(dollars * 100)}`),
-      el("p", { class: "reg-hint", text: hit.off ? `${money(dollars * 100)} is outside every ${kind} price range. The nearest is this one:` : "Check the tag on the tree. Is it this color?" }),
+      el("p", { class: "reg-hint", text: hit.off ? `${money(dollars * 100)} is outside every ${kind} price range. The nearest is this one:` : "Check the tag on the tree. Is it this color? Not sure? Go with this one." }),
       el("button", { type: "button", id: "reg-tag-yes", class: "reg-tagyes", onclick: () => addSku(want) },
         swatch(want.tag, "big"),
         el("span", { class: "reg-tagyes-t" }, el("strong", { text: `Yes, ${tagWords(want.tag)} tag` }), el("small", { text: `${kind} ${want.size} · ${rangeText(want)}` }))),
       others.length ? el("h3", { class: "reg-h", text: "No, the tag is" }) : null,
       others.length ? el("div", { class: "reg-tags" }, others.map((x) => el("button", { type: "button", class: "reg-tag", onclick: () => addSku(x), "aria-label": `${tagWords(x.tag)} tag, ${kind} ${x.size}` },
         swatch(x.tag), el("span", {}, el("strong", { text: cap(tagWords(x.tag)) }), el("small", { text: `${x.size} · ${rangeText(x)}` }))))) : null,
+      // Matt, Dec 6, 2026: "if the user is unsure, then they should just assume the suggested tag is correct".
+      el("button", { type: "button", id: "reg-tag-unsure", class: "btn btn-ghost reg-wide", onclick: () => addSku(want) }, icon("help"), `Not sure: use ${tagWords(want.tag)}`),
       el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => priceSheet(kind, true) }, icon("arrow_back"), "Change the price"),
     ], "wide");
   }

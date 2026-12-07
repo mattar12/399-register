@@ -281,6 +281,7 @@ test("399 Trees: the tag check asks about the tag the price points to; another t
   assert.equal(await page.locator("#reg-sheet .reg-tag").count(), skus.filter((x) => x.kind === "Fraser").length - 1, "every other Fraser tag to pick from");
   await layout(page, "tag check, landscape", 960);
   await page.screenshot({ animations: "disabled", path: `${OUT}08-tag-check-960.png` });
+  assert.match(await page.locator("#reg-tag-unsure").textContent(), new RegExp(`Not sure: use ${want.tag}`), "unsure goes with the suggested tag");
   // The tag is really purple: pick it.
   const purple = skus.find((x) => x.kind === "Fraser" && x.tag === "purple");
   await page.locator("#reg-sheet .reg-tag", { hasText: /^purple/i }).click();
@@ -342,8 +343,13 @@ test("399 Trees: a paid sale with a 10 ft+ tree asks about the VIP list: QR code
   await page.waitForFunction(() => !JSON.parse(localStorage.getItem("reg.vipq") || "[]").length);
   // On the site's VIP list, added by the cashier, with the tree they bought.
   const r = await fetch(app.base + "/api/leader-unlock", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": "10.90.0.2", "x-device-id": "dev-reg-vip-0001" }, body: JSON.stringify({ pin: "1225", name: "Check Leader" }) });
-  const list = await (await fetch(app.base + "/api/vip", { headers: { cookie: r.headers.get("set-cookie").split(";")[0], "x-test-ip": "10.90.0.2", "x-device-id": "dev-reg-vip-0001" } })).json();
-  const v = (list.rows || list.vips || list.list || []).find((x) => x.name === "Gwen Giant");
+  // The site rebuilds its VIP list just after answering, so give it a moment (it failed once in a full run).
+  let v = null;
+  for (let i = 0; i < 20 && !v; i++) {
+    const list = await (await fetch(app.base + "/api/vip", { headers: { cookie: r.headers.get("set-cookie").split(";")[0], "x-test-ip": "10.90.0.2", "x-device-id": "dev-reg-vip-0001" } })).json();
+    v = (list.rows || list.vips || list.list || []).find((x) => x.name === "Gwen Giant");
+    if (!v) await new Promise((ok) => setTimeout(ok, 250));
+  }
   assert.ok(v, "Gwen is on the VIP list");
   assert.equal(v.addedBy, "Vic Vipper");
   assert.match(v.tree || "", /10–11 ft Fraser/);
@@ -362,7 +368,9 @@ test("399 Trees: the tag check, the VIP question, the QR and the form at 600 por
     await page.waitForSelector("#reg-tag-yes");
     await layout(page, `tag check ${name}`, w);
     await page.screenshot({ animations: "disabled", path: `${OUT}12-tag-check-${name}.png` });
-    await page.locator("#reg-tag-yes").click();
+    // Not sure: the suggested tag goes on the sale.
+    await page.locator("#reg-tag-unsure").click();
+    assert.match(await page.evaluate(() => JSON.parse(localStorage.getItem("reg.cart")).at(-1).size), /10–12 ft/);
     await page.locator(".reg-cash").click(); await page.locator(".reg-give").first().click(); await page.locator(".reg-done").click();
     await page.waitForSelector("#reg-vip");
     assert.match(await page.locator("#reg-vip").textContent(), /Balsam 10–12 ft/, "Balsam 10–12 counts as 10 ft+");
