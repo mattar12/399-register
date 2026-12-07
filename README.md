@@ -37,6 +37,17 @@ file carries that header; new files get it too.
   wants to join the VIP tree list: show the QR code (the site's /join code, a copy in the app)
   or type their name, cell and email. It's added to the site's VIP list as added by the cashier.
 - **Tip**: in Misc, typed like a Misc item, recorded as the item "Tip".
+- **Misc note**: a Misc item has an optional "What's it for?" box; the sale records it as
+  "Misc: <note>".
+- **Swag**: every item with "swag" in its name is one Swag button (showing the price range);
+  tapping it asks which. To add a type or change a price, edit the site's price list (the Sale
+  Calculator's item editor or the timesheet's Pricing tab) and put "swag" in the name. The
+  tablet picks it up at the next refresh (menu > Refresh prices and names, or within 30 minutes).
+- **Tree disposal**: a paid sale with an item named like "Tree Disposal" asks for the January
+  pickup sign-up: show the QR code (customer fills the troop's Google Form on their phone) or
+  open the form on the tablet. Answers go to that form's own sheet. With a 10 ft+ tree too, both
+  questions come on one screen. The form's address is DISPOSAL_FORM in register.js and the QR
+  is made by scripts/make-qr.mjs; for a new season's form, change both and rerun it.
 - **Cashier**: adults only, picked from the adults clocked in.
 - **App PIN**: a leader sets it in Settings (Matt chose 1225; it's typed in on the tablet, never
   written in the code, because the GitHub repo is public). The app opens locked, and locks again

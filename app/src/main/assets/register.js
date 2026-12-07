@@ -46,6 +46,17 @@
 //   or when it comes back after 2 minutes in the background. Never during a card payment. The
 //   PIN is set on the tablet, not written in this code: the GitHub repo is public. Five wrong
 //   tries wait 30 seconds. The sale on the register is kept while locked.
+//   Swag (Matt, Dec 6, 2026: "there are multiple price points for 'swag'. 20,25,30,35 & 40. After
+//   choosing swag, then choose the type of swag"; "Jingle bell swag is $35"): every item with
+//   "swag" in its name (from the site's price list) is one Swag button; tapping it asks which.
+//   New types are added on the site's price list (Sale Calculator > edit, or the Pricing tab)
+//   with "swag" in the name; nothing here changes.
+//   Tree disposal (same day: "If someone purchases tree disposal, bring this form up to get their
+//   details"): a paid sale with an item named like "Tree Disposal" asks for the pickup sign-up,
+//   the troop's Google Form (DISPOSAL_FORM): show its QR code for the customer's phone, or open
+//   it on the tablet. The answers go to that form's own sheet, not this app.
+//   Misc note (same day: "When adding a misc item, add a place for a note to say what the sale was
+//   for"): optional; the line is named "Misc: <note>" so the note shows on the site's Sales.
 //   VIP list: "If a sale includes a tree 10ft+ (based on the sku), display a question asking if
 //   the customer would like to be added to our VIP tree list. If yes, offer the qr code, or the
 //   form to enter customer details." Asked once the sale is paid. The QR is the site's /join
@@ -143,7 +154,7 @@
     dlg.className = `reg-sheet${cls ? ` ${cls}` : ""}`;
     if (!dlg.open) (dlg.showModal ? dlg.showModal() : dlg.setAttribute("open", ""));
   }
-  const closeSheet = () => { sheetLock = false; readerSheetOpen = false; updateSheetOpen = false; linesSheetOpen = false; if (dlg.open) dlg.close(); };
+  const closeSheet = () => { after = null; sheetLock = false; readerSheetOpen = false; updateSheetOpen = false; linesSheetOpen = false; if (dlg.open) dlg.close(); };
   dlg.addEventListener("click", (e) => { if (e.target === dlg && !sheetLock) closeSheet(); });
   dlg.addEventListener("cancel", (e) => { if (sheetLock) e.preventDefault(); });
   const sheetH = (ic, text) => el("h2", { id: "reg-sheet-h", class: "reg-sheet-h", tabindex: "-1" }, ic ? icon(ic) : null, text);
@@ -167,10 +178,12 @@
   }
   function setQty(i, q) { if (q <= 0) cart.splice(i, 1); else cart[i].qty = q; saveCart(); paint(); }
   function takeOne(name, label = name) {
+    // "Misc" covers every Misc line, noted or not (the last one added comes off first).
+    const is = (x) => x.k === "item" && (name === "Misc" ? /^Misc(:|$)/.test(x.name) : x.name === name);
     let i = -1;
-    cart.forEach((x, j) => { if (x.k === "item" && x.name === name) i = j; });
+    cart.forEach((x, j) => { if (is(x)) i = j; });
     if (i < 0) return;
-    const left = cart.filter((x) => x.k === "item" && x.name === name).reduce((a, x) => a + x.qty, 0) - 1;
+    const left = cart.filter(is).reduce((a, x) => a + x.qty, 0) - 1;
     setQty(i, cart[i].qty - 1); buzz([20, 40, 20]);
     toast(left ? `${label}: one off, ${left} left` : `${label} taken off`);
   }
@@ -440,14 +453,18 @@
     const shown = el("p", { class: "reg-amt", "aria-live": "polite", text: "$0" });
     // Typed items: Misc ("Misc item") and Tip.
     const label = isTree ? `${kind} tree` : kind === "Tip" ? "Tip" : "Misc item";
-    const addPlain = () => { add({ k: isTree ? "tree" : "item", name: isTree ? kind : kind, each: dollars * 100 }); closeSheet(); toast(`${label}, ${money(dollars * 100)}, added`); };
+    // Misc: an optional note saying what it was for, kept in the item's name (the site keeps 40 characters).
+    const note = kind === "Misc" ? el("input", { type: "text", id: "reg-misc-note", maxlength: "34", autocomplete: "off", autocapitalize: "sentences", placeholder: "Example: hand-tied bow" }) : null;
+    const nameOf = () => (note && note.value.trim() ? `Misc: ${note.value.trim().replace(/\s+/g, " ").slice(0, 34)}` : kind);
+    const addPlain = () => { const name = isTree ? kind : nameOf(); add({ k: isTree ? "tree" : "item", name, each: dollars * 100 }); closeSheet(); toast(`${isTree ? label : name}, ${money(dollars * 100)}, added`); };
     // A tree goes on to the tag check when the SKUs are here; without them (never loaded) it's
     // added by price alone and the site sorts it, as before.
     const next = isTree && skusOf(kind).length;
     const nextText = (d) => (next ? (d ? `Next: check the tag · ${money(d * 100)}` : "Next: check the tag") : d ? `Add ${label}, ${money(d * 100)}` : `Add ${label}`);
     const go = el("button", { type: "button", class: "btn btn-go reg-wide reg-add", disabled: true, onclick: () => (next ? tagSheet(kind, dollars) : addPlain()) }, nextText(0));
     const pad = keypad((d) => { dollars = d; shown.textContent = money(d * 100); go.disabled = !d; go.textContent = nextText(d); }, 2000);
-    openSheet([sheetH(isTree ? "park" : kind === "Tip" ? "payments" : "edit", isTree ? `${kind} tree: price on the tag` : kind === "Tip" ? "Tip: type the amount" : "Misc item: type its price"), shown, pad, go, ghost("Cancel", closeSheet)], "pad");
+    openSheet([sheetH(isTree ? "park" : kind === "Tip" ? "payments" : "edit", isTree ? `${kind} tree: price on the tag` : kind === "Tip" ? "Tip: type the amount" : "Misc item: type its price"), shown, pad,
+      note ? el("label", { class: "field" }, el("span", { text: "What's it for? (optional)" }), note) : null, go, ghost("Cancel", closeSheet)], "pad");
   }
   // Is it the tag the price says? Yes adds it; any other tag of this kind can be picked instead.
   function tagSheet(kind, dollars) {
@@ -472,6 +489,63 @@
     ], "wide");
   }
 
+  // ---------- swag: which one ----------
+  function swagSheet(list) {
+    openSheet([sheetH("sell", "Which swag?"),
+      el("div", { class: "reg-items reg-swags" }, list.map((x) => el("button", { type: "button", class: "reg-item", onclick: () => { add({ k: "item", name: x.name, each: cents(x.price) }); closeSheet(); toast(`${x.name}, ${money(cents(x.price))}, added`); } },
+        el("span", { class: "reg-item-n", text: x.name }), el("span", { class: "reg-item-p", text: money(cents(x.price)) })))),
+      ghost("Cancel", closeSheet)], "wide");
+  }
+
+  // ---------- after a paid sale: tree pickup sign-up and the VIP list ----------
+  // The troop's Google Form for January pickups (Matt, Dec 6, 2026). Its answers go to the form's
+  // own sheet. disposal-qr.svg is made from this address by scripts/make-qr.mjs.
+  const DISPOSAL_FORM = "https://forms.gle/kdxAYYjXjUQghUgS7";
+  const disposalIn = (lines) => lines.some((x) => x.k === "item" && /dispos|pick ?up/i.test(x.name));
+  // What's still to ask after this sale: { sale, vip: tree | null, disposal: bool, card? }.
+  let after = null;
+  function startAfter(sale, card = null) {
+    const vip = bigTreeIn(sale.lines), disposal = disposalIn(sale.lines);
+    if (!vip && !disposal) return false;
+    after = { sale, vip, disposal, card };
+    return true;
+  }
+  // One question done (asked, shown, or skipped): show what's left, or close.
+  function afterDone(what) {
+    if (!after) return closeSheet();
+    after[what] = what === "vip" ? null : false;
+    if (!after.vip && !after.disposal) { after = null; closeSheet(); } else afterSheet();
+  }
+  const afterBlocks = () => [after?.disposal ? disposalBlock() : null, after?.vip ? vipBlock(after.vip) : null];
+  // After a cash sale the sheet covers the Undo toast, so the sheet carries its own Undo for
+  // the same five seconds. After a card it says Approved.
+  function afterSheet(firstTime = false) {
+    const { sale, card } = after;
+    let head;
+    if (card) head = el("p", { class: "reg-vip-done" }, el("span", {}, icon("check_circle", "fill"), ` Approved · ${money(sale.total)} · ${cardText(card)}`));
+    else {
+      const undoBtn = firstTime ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => { after = null; closeSheet(); undo(sale); } }, icon("undo"), "Undo") : null;
+      if (undoBtn) setTimeout(() => undoBtn.remove(), UNDO_MS);
+      head = el("p", { class: "reg-vip-done" }, el("span", { text: `${sandboxOn() ? "Sandbox cash sale (not recorded)" : "Cash sale recorded"} · ${money(sale.total)}` }), undoBtn);
+    }
+    openSheet([sheetH(after.disposal ? "event" : "star", after.disposal && after.vip ? "Two quick things" : after.disposal ? "Tree pickup sign-up" : "VIP tree list"), head, ...afterBlocks()], "wide");
+  }
+  const disposalBlock = () => el("div", { class: "reg-vip reg-disp", id: "reg-disp" },
+    el("div", { class: "reg-vip-h" }, icon("event", "fill"), el("div", {}, el("strong", { text: "Sign them up for tree pickup" }),
+      el("span", { text: "They paid for pickup and disposal. The form asks their address and pickup day (Jan 2 or 3)." }))),
+    el("div", { class: "reg-vip-b" },
+      el("button", { type: "button", class: "btn btn-go", onclick: disposalQr }, icon("qr_code_2"), "Show the QR code"),
+      el("a", { class: "btn btn-ghost", href: DISPOSAL_FORM, target: "_blank", rel: "noopener", onclick: () => setTimeout(() => afterDone("disposal"), 300) }, icon("edit"), "Open the form here")),
+    el("button", { type: "button", class: "reg-vip-no", onclick: () => afterDone("disposal") }, "Not now"));
+  function disposalQr() {
+    openSheet([
+      sheetH("qr_code_2", "Scan to sign up for tree pickup"),
+      el("div", { class: "reg-qr" }, el("img", { src: "disposal-qr.svg", alt: "QR code for the tree pickup sign-up form" })),
+      el("p", { class: "reg-hint reg-c", text: "Point the phone's camera at the code. It opens the pickup form on their phone." }),
+      el("button", { type: "button", class: "btn btn-go reg-wide", onclick: () => afterDone("disposal") }, icon("check"), "Done"),
+    ], "qr");
+  }
+
   // ---------- VIP list (10 ft and up) ----------
   // Asked after a paid sale with a 10 ft+ tree. Nothing here holds up the next sale: No thanks
   // closes it, and a form with no Wi-Fi waits in reg.vipq and sends with the sales.
@@ -482,23 +556,14 @@
     el("div", { class: "reg-vip-b" },
       el("button", { type: "button", class: "btn btn-go", onclick: () => vipQr(tree) }, icon("qr_code_2"), "Show the QR code"),
       el("button", { type: "button", class: "btn btn-ghost", onclick: () => vipForm(tree) }, icon("edit"), "Type their details")),
-    el("button", { type: "button", class: "reg-vip-no", onclick: closeSheet }, "No thanks"));
-  // After a cash sale the sheet covers the Undo toast, so the sheet carries its own Undo for
-  // the same five seconds.
-  function vipAsk(tree, sale = null) {
-    const undoBtn = sale ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => { closeSheet(); undo(sale); } }, icon("undo"), "Undo") : null;
-    if (undoBtn) setTimeout(() => undoBtn.remove(), UNDO_MS);
-    openSheet([sheetH("star", "VIP tree list"),
-      sale ? el("p", { class: "reg-vip-done" }, el("span", { text: `${sandboxOn() ? "Sandbox cash sale (not recorded)" : "Cash sale recorded"} · ${money(sale.total)}` }), undoBtn) : null,
-      vipBlock(tree)], "wide");
-  }
+    el("button", { type: "button", class: "reg-vip-no", onclick: () => afterDone("vip") }, "No thanks"));
   function vipQr(tree) {
     openSheet([
       sheetH("qr_code_2", "Scan to join the VIP list"),
       el("div", { class: "reg-qr" }, el("img", { src: "join-qr.svg", alt: "QR code for the VIP list sign-up page" })),
       el("p", { class: "reg-hint reg-c", text: "Point the phone's camera at the code. It opens a short form on their phone." }),
       el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => vipForm(tree) }, icon("edit"), "Type their details instead"),
-      el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, icon("check"), "Done"),
+      el("button", { type: "button", class: "btn btn-go reg-wide", onclick: () => afterDone("vip") }, icon("check"), "Done"),
     ], "qr");
   }
   const vipQueue = () => (Array.isArray(getJ("reg.vipq")) ? getJ("reg.vipq") : []);
@@ -526,14 +591,14 @@
         notes: `Bought a ${tree.name} ${tree.size} on ${new Date().toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "numeric" })} at the tablet.`, by: cashier?.name || "399 Trees tablet" }]);
       setJ("reg.vipdraft", null);
       // Sandbox: kept on the tablet (reg.sbx.vip), never sent to the site's VIP list.
-      if (sandboxOn()) { const q = vipQueue(); const v = q.pop(); setJ("reg.vipq", q); setJ("reg.sbx.vip", [...(getJ("reg.sbx.vip") || []), v].slice(-100)); closeSheet(); toast("Sandbox: not added to the real VIP list."); return; }
-      closeSheet(); toast(`${name.value.trim().split(" ")[0]} is on the VIP list.`); sendVips();
+      if (sandboxOn()) { const q = vipQueue(); const v = q.pop(); setJ("reg.vipq", q); setJ("reg.sbx.vip", [...(getJ("reg.sbx.vip") || []), v].slice(-100)); afterDone("vip"); toast("Sandbox: not added to the real VIP list."); return; }
+      afterDone("vip"); toast(`${name.value.trim().split(" ")[0]} is on the VIP list.`); sendVips();
     } }, icon("check"), "Add to the VIP list");
     openSheet([sheetH("star", "Add to the VIP list"),
       el("p", { class: "reg-hint", text: `Usual tree: ${tree.name} ${tree.size}. Adding as ${cashier?.name || "this tablet"}.` }),
       nameL, cellL, mailL, err, save,
       el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => vipQr(tree) }, icon("qr_code_2"), "Show the QR code instead"),
-      ghost("Cancel", closeSheet)], "pad");
+      ghost("Back", () => (after ? afterSheet() : closeSheet()))], "pad");
     setTimeout(() => name.focus(), 50);
   }
   let vipP = null;
@@ -576,8 +641,7 @@
       el("div", { class: `reg-change${due ? "" : " none"}` }, el("small", { text: due ? "Change due" : "No change" }), el("strong", { id: "reg-change", text: money(due) })),
       el("button", { type: "button", class: "btn btn-go reg-wide reg-done", onclick: () => {
         const sale = record("cash", { given }); closeSheet(); buzz([15, 60, 15]);
-        const big = bigTreeIn(sale.lines);
-        if (big) vipAsk(big, sale); else toast(`${sandboxOn() ? "Sandbox cash sale (not recorded)" : "Cash sale recorded"} · ${money(t)}`, UNDO_MS, { label: "Undo", run: () => undo(sale) });
+        if (startAfter(sale)) afterSheet(true); else toast(`${sandboxOn() ? "Sandbox cash sale (not recorded)" : "Cash sale recorded"} · ${money(t)}`, UNDO_MS, { label: "Undo", run: () => undo(sale) });
       } }, icon("check"), "Done, record the sale"),
       ghost("Back", cashSheet),
     ], "pad");
@@ -633,12 +697,12 @@
     if (cart.length && JSON.stringify(cart.map(wire)) === JSON.stringify(pay.lines)) { cart = []; saveCart(); }
     setJ("reg.paying", null);
     buzz([15, 60, 15]);
-    const big = bigTreeIn(sale.lines);
+    const more = startAfter(sale, card);
     openSheet([sheetH("check_circle", "Approved"), el("div", { class: "reg-pay" }, el("div", { class: "reg-pay-art ok" }, icon("check_circle", "fill")), el("strong", { class: "reg-pay-amt", text: money(sale.total) }), el("p", { class: "reg-pay-msg", text: `${cardText(card)}. ${sandboxOn() ? "Sandbox: not recorded." : "Sale recorded."} Hand back the card.` })),
-      big ? vipBlock(big) : el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, icon("add"), "Next sale")], big ? "pay wide" : "pay");
+      ...(more ? afterBlocks() : [el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, icon("add"), "Next sale")])], more ? "pay wide" : "pay");
     paint();
-    // Closes by itself for the next customer, except while the VIP question is up.
-    if (!big) setTimeout(() => { if (dlg.open && $("#reg-sheet-h")?.textContent.includes("Approved")) closeSheet(); }, 4000);
+    // Closes by itself for the next customer, except while a question is up.
+    if (!more) setTimeout(() => { if (dlg.open && $("#reg-sheet-h")?.textContent.includes("Approved")) closeSheet(); }, 4000);
   }
   // The app closed during a card payment: Stripe says what happened.
   function resumePaying() {
@@ -662,7 +726,7 @@
       sheetH("credit_card", "Card"),
       el("div", { class: "reg-change none" }, el("small", { text: "Run this on the card reader" }), el("strong", { text: money(t) })),
       el("p", { class: "reg-hint", text: "Once the card goes through, record the sale." }),
-      el("button", { type: "button", class: "btn btn-go reg-wide reg-done", onclick: () => { const sale = record("card"); closeSheet(); toast(`${sandboxOn() ? "Sandbox card sale (not recorded)" : "Card sale recorded"} · ${money(t)}`, UNDO_MS, { label: "Undo", run: () => undo(sale) }); const big = bigTreeIn(sale.lines); if (big) vipAsk(big, sale); } }, icon("check"), "Paid, record the sale"),
+      el("button", { type: "button", class: "btn btn-go reg-wide reg-done", onclick: () => { const sale = record("card"); closeSheet(); toast(`${sandboxOn() ? "Sandbox card sale (not recorded)" : "Card sale recorded"} · ${money(t)}`, UNDO_MS, { label: "Undo", run: () => undo(sale) }); if (startAfter(sale)) afterSheet(); } }, icon("check"), "Paid, record the sale"),
       ghost("Back", closeSheet),
     ], "pad");
   }
@@ -861,7 +925,26 @@
         el("span", { class: "reg-item-n", text: x.name }), el("span", { class: "reg-item-p", text: money(cents(x.price)) }),
         n ? el("span", { class: "reg-item-q", "aria-hidden": "true", text: `×${n}` }) : null), () => takeOne(x.name));
     };
-    const misc = inCart("Misc"), tip = inCart("Tip");
+    // Every swag is one button (Dec 6, 2026); a single swag item stays a plain button.
+    const SWAG = /swag/i;
+    const swags = items.filter((x) => SWAG.test(x.name)).sort((a, b) => cents(a.price) - cents(b.price));
+    const swagBtn = () => {
+      const n = swags.reduce((a, x) => a + inCart(x.name), 0);
+      const lo = cents(swags[0].price), hi = cents(swags[swags.length - 1].price);
+      return el("button", { type: "button", id: "reg-swag", class: `reg-item${n ? " in" : ""}`, onclick: () => swagSheet(swags), "aria-label": `Swag, ${swags.length} kinds${n ? `, ${n} in this sale` : ""}. Pick which` },
+        el("span", { class: "reg-item-n", text: "Swag" }), el("span", { class: "reg-item-p", text: lo === hi ? money(lo) : `${money(lo)}–${hi / 100}` }),
+        n ? el("span", { class: "reg-item-q", "aria-hidden": "true", text: `×${n}` }) : null);
+    };
+    const groupItems = (list) => {
+      if (swags.length < 2) return list.map(btn);
+      const out = []; let placed = false;
+      for (const x of list) {
+        if (!SWAG.test(x.name)) out.push(btn(x));
+        else if (!placed && x === items.find((y) => SWAG.test(y.name))) { out.push(swagBtn()); placed = true; }
+      }
+      return out;
+    };
+    const misc = cart.filter((x) => x.k === "item" && /^Misc(:|$)/.test(x.name)).reduce((a, x) => a + x.qty, 0), tip = inCart("Tip");
     const setupNote = native && !stripe.keySet ? el("p", { class: "reg-warn", text: "Cards are off until a leader adds the Stripe key: menu (top right) > Settings. Cash works now." }) : null;
     const catalog = el("section", { class: "reg-catalog", "aria-label": "Items" },
       sandboxOn() ? el("p", { id: "reg-sbx-bar", class: "reg-sbx-bar", role: "status" }, icon("bolt"), el("span", { text: "Sandbox: sales, cards and VIPs stay on this tablet. Nothing goes to this season's records." })) : null,
@@ -871,7 +954,7 @@
         // Each of this kind's SKUs as a tag swatch, so the cashier sees every size is covered.
         skusOf(t).length ? el("span", { class: "reg-tree-tags", "aria-hidden": "true" }, skusOf(t).map((x) => swatch(x.tag, "sm"))) : null,
         treeN(t) ? el("span", { class: "reg-item-q", text: `×${treeN(t)}` }) : null))),
-      groups(items).map((g) => el("div", { class: "reg-sec" }, el("h2", { class: "reg-h", text: g.name }), el("div", { class: "reg-items" }, g.items.map(btn)))),
+      groups(items).map((g) => [g, groupItems(g.items)]).filter(([, b]) => b.length).map(([g, b]) => el("div", { class: "reg-sec" }, el("h2", { class: "reg-h", text: g.name }), el("div", { class: "reg-items" }, b))),
       !items.length ? el("p", { class: "reg-hint", text: listState === "loading" ? "Loading prices…" : listState === "failed" ? "Couldn't load the prices. Check the Wi-Fi, then menu > Refresh." : "No other items have prices yet." }) : null,
       el("div", { class: "reg-sec" }, el("h2", { class: "reg-h", text: "Misc" }), el("div", { class: "reg-items" },
         longPress(el("button", { type: "button", class: `reg-item reg-misc${misc ? " in" : ""}`, onclick: () => { if (!justPressed()) priceSheet("Misc", false); } },

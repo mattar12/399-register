@@ -285,3 +285,6 @@ dialog.reg-sheet.qr { width: min(560px, calc(100vw - 32px)); }
 .reg-lock-box h2 { margin: 0; font-size: var(--t-head); }
 .reg-lock-box .reg-keys { width: 100%; }
 .reg-lock-box .reg-warn { width: 100%; text-align: center; box-sizing: border-box; }
+
+/* A link styled as a button (Open the form here) never gets a link underline. */
+.reg-vip-b a.btn { text-decoration: none; }

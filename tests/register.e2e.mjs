@@ -376,7 +376,9 @@ test("399 Trees: the tag check, the VIP question, the QR and the form at 600 por
     await page.locator("#reg-sheet button", { hasText: "Type their details instead" }).click();
     await layout(page, `VIP form ${name}`, w);
     await page.screenshot({ animations: "disabled", path: `${OUT}15-vip-form-${name}.png` });
-    await page.locator("#reg-sheet button", { hasText: "Cancel" }).click();
+    // Back returns to the question (the form's Cancel became Back on Dec 6, 2026).
+    await page.locator("#reg-sheet button", { hasText: "Back" }).click();
+    await page.waitForSelector("#reg-vip");
     assert.deepEqual(errors, []);
     await ctx.close();
   }
@@ -572,6 +574,109 @@ test("399 Trees: the lock fits at 600 and 375, and five wrong tries wait", async
     assert.match(await page.locator("#reg-lock .reg-warn").textContent(), /Wait 30 seconds/);
     for (const d of "1225") await page.locator("#reg-lock .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
     assert.equal(await page.locator("#reg-lock").count(), 1, "still locked while waiting, even with the right PIN");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+// ---------- Dec 6, 2026 (evening): swag types, Misc notes, tree pickup sign-up ----------
+// Extra items on the site's price list for these tests only.
+async function withItems(page, extra) {
+  await page.route("**/api/pos*", async (route) => {
+    const r = await route.fetch(); const d = await r.json();
+    await route.fulfill({ response: r, json: { ...d, items: [...d.items, ...extra] } });
+  });
+}
+const EXTRA = [
+  { name: "Swag", price: 25, category: "Decorative" }, { name: "Jingle Bell Swag", price: 35, category: "Decorative" },
+  { name: "Pine Swag", price: 20, category: "Decorative" }, { name: "Tree Disposal", price: 25, category: "End of Season" },
+];
+
+test("399 Trees: every swag is one button that asks which; a Misc item takes a note that reaches the site", async () => {
+  for (const [size, w, name] of [[LAND, 960, "960"], [PHONE, 375, "375"]]) {
+    const { ctx, page, errors } = await tablet(size);
+    await withItems(page, EXTRA);
+    await clockIn(page.request, `Sue Swagger${name}`, "adult");
+    await page.reload(); await page.waitForSelector("#reg-swag");
+    assert.equal(await page.locator(".reg-item", { hasText: /Swag/ }).count(), 1, "one Swag button");
+    assert.match(await page.locator("#reg-swag").textContent(), /\$20–35/);
+    await page.locator("#reg-swag").click();
+    assert.deepEqual((await page.locator("#reg-sheet .reg-item-n").allTextContents()), ["Pine Swag", "Swag", "Jingle Bell Swag"], "cheapest first");
+    await layout(page, `swag picker ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}23-swag-${name}.png` });
+    await page.locator("#reg-sheet .reg-item", { hasText: "Jingle Bell Swag" }).click();
+    assert.match(await page.locator("#reg-swag").textContent(), /×1/);
+    // Misc with a note.
+    await page.locator(".reg-misc", { hasText: "Misc item" }).click();
+    for (const d of "12") await key(page, d);
+    await page.locator("#reg-misc-note").fill("Hand-tied bow");
+    await layout(page, `misc note ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}24-misc-note-${name}.png` });
+    await page.locator(".reg-add").click();
+    assert.match(await page.locator(".reg-misc", { hasText: "Misc item" }).textContent(), /×1/, "a noted Misc still counts on the Misc button");
+    await pickCashier(page, `Sue Swagger${name}`);
+    await page.locator(".reg-cash").click(); await page.locator(".reg-give").first().click(); await page.locator(".reg-done").click();
+    await page.waitForFunction(() => !JSON.parse(localStorage.getItem("reg.salesq") || "[]").length);
+    const sale = (await leaderSales()).sales.find((x) => x.by === `Sue Swagger${name}`);
+    assert.deepEqual(sale.lines.map((l) => [l.name, l.each]).sort(), [["Jingle Bell Swag", 3500], ["Misc: Hand-tied bow", 1200]]);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+test("399 Trees: tree disposal asks for the pickup sign-up (QR or the form); with a 10 ft+ tree both questions come, one after the other", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await withItems(page, EXTRA);
+  await clockIn(page.request, "Dee Disposal", "adult");
+  await page.reload(); await page.waitForSelector(".reg-item");
+  await pickCashier(page, "Dee Disposal");
+  await page.locator(".reg-item", { hasText: "Tree Disposal" }).click();
+  await addTree(page, "Fraser", 255);
+  await page.locator(".reg-cash").click(); await page.locator(".reg-give").first().click(); await page.locator(".reg-done").click();
+  await page.waitForSelector("#reg-disp");
+  assert.match(await page.locator("#reg-sheet-h").textContent(), /Two quick things/);
+  assert.equal(await page.locator("#reg-vip").count(), 1);
+  assert.equal(await page.locator("#reg-disp a").getAttribute("href"), "https://forms.gle/kdxAYYjXjUQghUgS7");
+  await layout(page, "after a sale, both questions", 960);
+  await page.screenshot({ animations: "disabled", path: `${OUT}25-after-both-960.png` });
+  await page.locator("#reg-disp button", { hasText: "Show the QR code" }).click();
+  await page.waitForSelector(".reg-qr img[src='disposal-qr.svg']");
+  assert.ok(await page.locator(".reg-qr img").evaluate((i) => i.complete && i.naturalWidth > 0));
+  await page.locator("#reg-sheet button", { hasText: "Done" }).click();
+  // Back to what's left: the VIP question.
+  await page.waitForSelector("#reg-vip");
+  assert.equal(await page.locator("#reg-disp").count(), 0);
+  await page.locator(".reg-vip-no").click();
+  await page.waitForFunction(() => !document.querySelector("#reg-sheet[open]"));
+  // Card with disposal only: the Approved screen asks, and doesn't close by itself.
+  await page.locator(".reg-item", { hasText: "Tree Disposal" }).click();
+  await page.locator(".reg-card").click();
+  await page.waitForSelector(".reg-pay-msg:has-text('Tap')");
+  await page.evaluate(() => window.__approve());
+  await page.waitForSelector("#reg-disp");
+  await page.waitForTimeout(4300);
+  assert.equal(await page.locator("#reg-disp").count(), 1);
+  await page.locator("#reg-disp .reg-vip-no").click();
+  await page.waitForFunction(() => !document.querySelector("#reg-sheet[open]"));
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: the pickup questions fit at 600 and 375", async () => {
+  for (const [size, w, name] of [[PORT, 600, "600"], [PHONE, 375, "375"]]) {
+    const { ctx, page, errors } = await tablet(size);
+    await withItems(page, EXTRA);
+    await clockIn(page.request, `Pat Pickup${name}`, "adult");
+    await page.reload(); await page.waitForSelector(".reg-item");
+    await pickCashier(page, `Pat Pickup${name}`);
+    await page.locator(".reg-item", { hasText: "Tree Disposal" }).click();
+    await addTree(page, "Balsam", 180);
+    await page.locator(".reg-cash").click(); await page.locator(".reg-give").first().click(); await page.locator(".reg-done").click();
+    await page.waitForSelector("#reg-disp");
+    await layout(page, `both questions ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}26-after-both-${name}.png` });
+    await page.locator("#reg-disp button", { hasText: "Show the QR code" }).click();
+    await layout(page, `pickup QR ${name}`, w);
     assert.deepEqual(errors, []);
     await ctx.close();
   }
