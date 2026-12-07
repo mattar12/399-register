@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
+     Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved. -->
+<!-- The kiosk build only (Kiosk.kt), merged over the main manifest. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Lets one USB command make this app the tablet's device owner:
+             adb shell dpm set-device-owner org.troop399.register.kiosk/org.troop399.register.KioskAdmin -->
+        <receiver
+            android:name="org.troop399.register.KioskAdmin"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+        <!-- A silent update's result, and opening the new version right after it's installed. -->
+        <receiver android:name="org.troop399.register.UpdateResult" android:exported="false" />
+        <receiver android:name="org.troop399.register.Reopen" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!-- The kiosk is the tablet's home screen: Home and a restart come back to the register. -->
+        <activity android:name="org.troop399.register.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

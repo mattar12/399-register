@@ -63,6 +63,11 @@
 //   they need to add any of those on their order. When a wreath is added, ask if they need a
 //   wreath hanger"): after each tree, the site's Tree Accessory items (and Tree Disposal) to tap;
 //   after a wreath, Add a wreath hanger? unless the sale already has one per wreath.
+//   Kiosk build (same day: "Can we have an app version and a kiosk version?"): 399 Trees Kiosk is
+//   a separate app made from this code (Kiosk.kt). Settings shows its state and lets a leader step
+//   out of kiosk mode, back in, or remove it. As the tablet's device owner it updates with no
+//   taps: once an update is downloaded, it installs when the register has sat idle with no sale
+//   for 3 minutes, and the app reopens by itself.
 //   VIP list: "If a sale includes a tree 10ft+ (based on the sku), display a question asking if
 //   the customer would like to be added to our VIP tree list. If yes, offer the qr code, or the
 //   form to enter customer details." Asked once the sale is paid. The QR is the site's /join
@@ -383,11 +388,27 @@
   // updating waits until no sale is open, and Android's own Install screen does the rest.
   function onUpdate(e) {
     if (e.status === "checked") { update = e; paint(); if (updateSheetOpen) updateSheet(); return; }
+    // (The kiosk's quiet-time install is in autoUpdate below.)
     if (e.status === "downloading") { updateProgress = e.progress || 0; if (updateSheetOpen) updateSheet(); return; }
-    if (e.status === "installing") { updateProgress = null; if (updateSheetOpen) updateSheet("Tap Install on the next screen, then Open."); return; }
+    if (e.status === "installing") {
+      updateProgress = null;
+      if (e.silent) { closeSheet(); toast("Updating. 399 Trees reopens by itself in a moment.", 8000); return; }
+      if (updateSheetOpen) updateSheet("Tap Install on the next screen, then Open."); return;
+    }
     if (e.status === "error") { updateProgress = null; if (updateSheetOpen) updateSheet(e.error || "Couldn't check for updates."); }
   }
   const checkUpdate = () => { if (native?.checkUpdate) native.checkUpdate(); };
+  // The kiosk (device owner) installs a downloaded update by itself at a quiet moment: no sale on
+  // the register, no card in flight, no sheet open, and 3 minutes since anyone touched it.
+  const kioskOwner = () => !!(native && stripe.kiosk?.owner);
+  let autoBusy = false;
+  function autoUpdate() {
+    if (!kioskOwner() || autoBusy || !update?.available || !update.ready) return;
+    if (cart.length || getJ("reg.paying") || dlg.open || locked || Date.now() - lastTap < 3 * 60e3) return;
+    autoBusy = true;
+    native.installUpdate(update.url, update.code || 0);
+  }
+  setInterval(autoUpdate, 60e3);
   function updateSheet(note = "") {
     const busy = cart.length || getJ("reg.paying");
     const rows = [];
@@ -406,6 +427,31 @@
       update && !update.available ? el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => { update = null; updateSheet(); checkUpdate(); } }, icon("refresh"), "Check again") : null,
       ghost("Close", closeSheet)]);
     updateSheetOpen = true;
+  }
+
+  // ---------- kiosk (the 399 Trees Kiosk build only) ----------
+  function kioskCard(pin, err) {
+    const k = stripe.kiosk;
+    if (!native || !k?.build) return null;
+    const act = (what, then) => {
+      const r = fromApp(() => native.kiosk(pin, what), { ok: false, error: "The app didn't answer." });
+      if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
+      setTimeout(() => { stripe = appStatus(); closeSheet(); paint(); toast(then, 5000); }, 300);
+    };
+    const cmd = `adb shell dpm set-device-owner ${k.pkg || "org.troop399.register.kiosk"}/org.troop399.register.KioskAdmin`;
+    let armed = false;
+    const removeBtn = el("button", { type: "button", id: "reg-kiosk-remove", class: "btn btn-ghost reg-wide", onclick: () => {
+      if (!armed) { armed = true; removeBtn.classList.add("armed"); removeBtn.lastChild.textContent = "Tap again: the tablet becomes a normal tablet"; setTimeout(() => { armed = false; removeBtn.classList.remove("armed"); removeBtn.lastChild.textContent = "Remove kiosk mode from this tablet"; }, 4000); return; }
+      act("remove", "Kiosk removed. This is a normal tablet again.");
+    } }, icon("delete"), el("span", { text: "Remove kiosk mode from this tablet" }));
+    return el("div", { id: "reg-kiosk", class: `reg-sbx-card${k.owner && k.wanted ? " on" : ""}` },
+      el("div", { class: "reg-sbx-h" }, icon("lock"), el("div", {},
+        el("strong", { text: !k.owner ? "Kiosk: not set up yet" : k.wanted ? "Kiosk mode is on" : "Kiosk mode is off for now" }),
+        el("span", { text: !k.owner ? "On a freshly reset tablet with no accounts, plug it into the PC and run this once (README has the steps):" : k.wanted ? "The tablet only runs 399 Trees, starts it when it turns on, and installs updates by itself. Step out to change Wi-Fi or other tablet settings." : "The tablet works like a normal tablet until you turn kiosk mode back on." }))),
+      !k.owner ? el("code", { class: "reg-cmd", text: cmd }) : null,
+      k.owner && k.wanted ? el("button", { type: "button", id: "reg-kiosk-leave", class: "btn btn-ghost reg-wide", onclick: () => act("leave", "Kiosk mode off. Turn it back on in Settings.") }, icon("lock_open"), "Leave kiosk mode") : null,
+      k.owner && !k.wanted ? el("button", { type: "button", id: "reg-kiosk-resume", class: "btn btn-go reg-wide", onclick: () => act("resume", "Kiosk mode on.") }, icon("lock"), "Turn kiosk mode back on") : null,
+      k.owner ? removeBtn : null);
   }
 
   // ---------- cashier ----------
@@ -851,6 +897,7 @@
         if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
         stripe = appStatus(); closeSheet(); toast(r.message);
       } }, icon("lock_open"), "Turn the app PIN off") : null,
+      kioskCard(pin, err),
       el("div", { class: `reg-sbx-card${sbx ? " on" : ""}` },
         el("div", { class: "reg-sbx-h" }, icon("bolt"), el("div", {}, el("strong", { text: `Sandbox ${sbx ? "is on" : "is off"}` }),
           el("span", { text: "For testing and next season's changes. While it's on, sales and VIP sign-ups stay on this tablet and never reach the tree lot's records, and cards use the test key below (no real money)." }))),

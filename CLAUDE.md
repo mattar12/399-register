@@ -40,6 +40,12 @@ Rules:
   this package, the named versionCode and our signing key); Update then opens Android's installer.
 - Add-ons: addOnsSheet() after each tree (category /accessor/ items and Tree Disposal),
   hangerAsk() after a wreath while hangers < wreaths. Both read the site's price list.
+- Two flavors (app/build.gradle.kts): "app" (org.troop399.register, BuildConfig.KIOSK false) and
+  "kiosk" (org.troop399.register.kiosk, src/kiosk manifest and strings). Kiosk.kt only acts in the
+  kiosk build as device owner (lock task, home, permissions, silent PackageInstaller updates,
+  Reopen on MY_PACKAGE_REPLACED). The workflow attaches the app APK first and the kiosk APK in a
+  second step: copies before 1.0.14 take the first .apk on the release. Updater picks the asset
+  whose name has "Kiosk" exactly when BuildConfig.KIOSK.
 - App PIN (Matt chose 1225): set on the tablet, stored as a salted hash (StripeApi.kt). Never
   put the PIN itself in this repo: it's public.
 - The page (app/src/main/assets) is served by MainActivity at https://399trees.netlify.app/_register/

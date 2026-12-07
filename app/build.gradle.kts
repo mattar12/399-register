@@ -56,6 +56,24 @@ android {
         }
     }
 
+    // Two builds from one code base (Matt, Dec 6, 2026: "Can we have an app version and a kiosk
+    // version?"). "app" is 399 Trees as it has always been (same package, so installed copies keep
+    // updating). "kiosk" is a separate app, 399 Trees Kiosk (package ...register.kiosk), for the
+    // dedicated tablet: made the tablet's device owner once over USB, it locks the tablet to
+    // itself, is the home screen, grants its own permissions and installs its updates silently
+    // (Kiosk.kt). Both are built on every push and attached to the same release.
+    flavorDimensions += "mode"
+    productFlavors {
+        create("app") {
+            dimension = "mode"
+            buildConfigField("boolean", "KIOSK", "false")
+        }
+        create("kiosk") {
+            dimension = "mode"
+            applicationIdSuffix = ".kiosk"
+            buildConfigField("boolean", "KIOSK", "true")
+        }
+    }
     buildFeatures { buildConfig = true }
     // The release build's lint pass would stop on the SDK's permission annotations; the app
     // checks the permissions itself (MainActivity.hasPermissions) before any scan.

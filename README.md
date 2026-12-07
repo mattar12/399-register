@@ -94,6 +94,54 @@ items, then **Card** or **Cash**.
 **Refunds and mistakes**: a leader voids the sale in the tree lot app's Sales; a card is
 refunded in the Stripe Dashboard > Payments. Cash sales have a 5 second Undo on the tablet.
 
+## Two versions: the app and the kiosk
+
+Every push builds two APKs, both on the same GitHub release
+(https://github.com/mattar12/399-register/releases/latest):
+
+- **399-Trees-1.0.N.apk**: the regular app (package org.troop399.register). For phones,
+  testers, any tablet. Updates with Update > Install.
+- **399-Trees-Kiosk-1.0.N.apk**: **399 Trees Kiosk** (package org.troop399.register.kiosk), a
+  separate app for the dedicated tablet. Once it's the tablet's "device owner" it:
+  - locks the tablet to itself (no home screen, recents, notifications or other apps; the power
+    button still turns it off),
+  - is the home screen, so turning the tablet on opens the register,
+  - grants its own Bluetooth and location permissions and keeps Location on,
+  - downloads updates in the background and installs them by itself, with no taps, once the
+    register has sat for 3 minutes with no sale; then it reopens on the new version.
+  Settings (settings PIN) > Kiosk: **Leave kiosk mode** (to change Wi-Fi or other tablet settings),
+  **Turn kiosk mode back on**, or **Remove kiosk mode** (two taps; a normal tablet again).
+
+Each version only ever updates to its own APK, so the two never mix. They're separate apps, so
+the kiosk tablet's Stripe key, PINs and sandbox setting are typed into the kiosk app.
+
+### Setting up the kiosk tablet (once, about 30 minutes, a PC and a USB cable)
+
+Android only lets an app become device owner on a tablet with **no accounts**, so this starts with
+a factory reset. Do it off season (January is good); the Stripe key and PINs are typed again after.
+
+1. **Reset**: Settings > General management > Reset > Factory data reset.
+2. **Set up without accounts**: connect to Wi-Fi, but **skip** the Google account and the Samsung
+   account (you can add them after step 6 if you want).
+3. **Developer options**: Settings > About tablet > Software information > tap **Build number**
+   7 times. Then Settings > Developer options > turn on **USB debugging**.
+4. **Install the kiosk app**: in the tablet's browser open the releases link above and install
+   **399-Trees-Kiosk-…apk** (allow installs from the browser when asked). Don't open it yet.
+5. **On the PC**: download Google's "SDK Platform-Tools for Windows"
+   (https://developer.android.com/tools/releases/platform-tools), unzip it, open a Command Prompt
+   in that folder, plug the tablet in by USB and tap **Allow** on the tablet's USB debugging
+   question. Then run:
+
+       adb shell dpm set-device-owner org.troop399.register.kiosk/org.troop399.register.KioskAdmin
+
+   It should answer "Success: Device owner set". ("Not allowed ... already several accounts"
+   means an account got added: remove it in Settings > Accounts, or reset again.)
+6. **Open 399 Trees Kiosk.** It locks in. Menu > Settings: the Stripe key, the settings PIN, the
+   app PIN (1225) and the sandbox setting, as on any tablet.
+7. Optional: turn USB debugging back off (Settings > Developer options, after Leave kiosk mode).
+
+To undo: Settings > Remove kiosk mode, or a factory reset.
+
 ## Updating the app on the tablet
 
 The app updates itself from GitHub. When a newer build exists, a gold **Update** chip shows at

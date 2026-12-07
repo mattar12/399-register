@@ -288,3 +288,6 @@ dialog.reg-sheet.qr { width: min(560px, calc(100vw - 32px)); }
 
 /* A link styled as a button (Open the form here) never gets a link underline. */
 .reg-vip-b a.btn { text-decoration: none; }
+
+/* The kiosk card's one-time USB command: selectable, wraps on a phone. */
+.reg-cmd { display: block; padding: 10px 12px; border-radius: var(--r-sm); background: var(--ink); color: var(--card); font: 600 13px/1.4 ui-monospace, monospace; word-break: break-all; user-select: all; }

@@ -35,9 +35,11 @@ jobs:
           # The sandbox's Stripe TEST key (app/build.gradle.kts refuses anything else). Optional:
           # without it the app builds as before and the key is typed in Settings.
           STRIPE_SANDBOX_KEY: ${{ secrets.STRIPE_SANDBOX_KEY }}
-        run: gradle --no-daemon assembleRelease
+        run: gradle --no-daemon assembleAppRelease assembleKioskRelease
       - name: Name the APK
-        run: cp app/build/outputs/apk/release/app-release.apk "399-Trees-1.0.${GITHUB_RUN_NUMBER}.apk"
+        run: |
+          cp app/build/outputs/apk/app/release/app-app-release.apk "399-Trees-1.0.${GITHUB_RUN_NUMBER}.apk"
+          cp app/build/outputs/apk/kiosk/release/app-kiosk-release.apk "399-Trees-Kiosk-1.0.${GITHUB_RUN_NUMBER}.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: 399-Trees-1.0.${{ github.run_number }}
@@ -45,4 +47,8 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v1.0.${GITHUB_RUN_NUMBER}" "399-Trees-1.0.${GITHUB_RUN_NUMBER}.apk" --title "399 Trees 1.0.${GITHUB_RUN_NUMBER}" --notes "Built from ${GITHUB_SHA::7}"
+        # The regular app's APK is attached first and the kiosk's after it, in two steps: copies
+        # older than 1.0.14 take the first .apk they find, so it must always be the regular app.
+        run: |
+          gh release create "v1.0.${GITHUB_RUN_NUMBER}" "399-Trees-1.0.${GITHUB_RUN_NUMBER}.apk" --title "399 Trees 1.0.${GITHUB_RUN_NUMBER}" --notes "Built from ${GITHUB_SHA::7}. 399-Trees is the regular app; 399-Trees-Kiosk is the kiosk build for the dedicated tablet."
+          gh release upload "v1.0.${GITHUB_RUN_NUMBER}" "399-Trees-Kiosk-1.0.${GITHUB_RUN_NUMBER}.apk"

@@ -35,11 +35,15 @@ import androidx.webkit.WebViewAssetLoader
 class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private lateinit var bridge: ReaderBridge
+    // The kiosk build's controls (Kiosk.kt); does nothing in the regular app.
+    lateinit var kiosk: Kiosk
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) // never sleeps mid sale
+        kiosk = Kiosk(this)
+        kiosk.setUp() // as device owner: grants the reader's permissions before they'd be asked
 
         val assets = WebViewAssetLoader.Builder()
             .setDomain(SITE_HOST)
@@ -116,7 +120,7 @@ class MainActivity : AppCompatActivity() {
 
     fun requestPermissionsAgain() = runOnUiThread { askPermissions() }
 
-    override fun onResume() { super.onResume(); web.onResume(); bridge.updater.resume() }
+    override fun onResume() { super.onResume(); web.onResume(); bridge.updater.resume(); kiosk.enter() }
     override fun onPause() { web.onPause(); super.onPause() }
 
     companion object {

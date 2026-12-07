@@ -112,13 +112,21 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
 
     // ---------- settings ----------
     @JavascriptInterface fun status(): String = JSONObject().put("keySet", stripe.key.isNotBlank()).put("mode", stripe.mode).put("pinSet", stripe.pinSet)
-        .put("sandbox", stripe.sandbox).put("testKeySet", stripe.testKey.isNotBlank()).put("testKeyBuiltIn", stripe.savedTestKey.isBlank() && BuildConfig.SANDBOX_KEY.isNotBlank()).put("appPinSet", stripe.appPinSet).put("mainMode", if (stripe.mainKey.contains("_live_")) "live" else if (stripe.mainKey.isNotBlank()) "test" else "").toString()
+        .put("sandbox", stripe.sandbox).put("testKeySet", stripe.testKey.isNotBlank()).put("testKeyBuiltIn", stripe.savedTestKey.isBlank() && BuildConfig.SANDBOX_KEY.isNotBlank()).put("appPinSet", stripe.appPinSet)
+        .put("kiosk", JSONObject().put("build", activity.kiosk.build).put("owner", activity.kiosk.owner).put("locked", activity.kiosk.locked).put("wanted", activity.kiosk.wanted).put("pkg", activity.packageName)).put("mainMode", if (stripe.mainKey.contains("_live_")) "live" else if (stripe.mainKey.isNotBlank()) "test" else "").toString()
     @JavascriptInterface fun info(): String = JSONObject().put("version", BuildConfig.VERSION_NAME).put("code", BuildConfig.VERSION_CODE).toString()
     @JavascriptInterface fun checkPin(pin: String): Boolean = stripe.checkPin(pin)
     @JavascriptInterface fun saveSettings(oldPin: String, key: String, newPin: String): String {
         val r = stripe.save(oldPin, key, newPin)
         if (r.optBoolean("ok") && key.isNotBlank() && !stripe.sandbox) resetReader("Key changed. Connect the reader again.")
         return r.toString()
+    }
+    // The kiosk build (Kiosk.kt), behind the settings PIN: step out, step back in, or remove it.
+    @JavascriptInterface fun kiosk(pin: String, what: String): String {
+        if (!stripe.checkPin(pin)) return JSONObject().put("ok", false).put("error", "Wrong settings PIN.").toString()
+        if (!activity.kiosk.owner) return JSONObject().put("ok", false).put("error", "This tablet isn't set up as the kiosk yet.").toString()
+        activity.runOnUiThread { when (what) { "leave" -> activity.kiosk.leave(); "resume" -> activity.kiosk.resume(); "remove" -> activity.kiosk.remove() } }
+        return JSONObject().put("ok", true).toString()
     }
     @JavascriptInterface fun checkAppPin(pin: String): Boolean = stripe.checkAppPin(pin)
     @JavascriptInterface fun saveAppPin(settingsPin: String, pin: String): String = stripe.saveAppPin(settingsPin, pin).toString()
@@ -170,7 +178,7 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
             val r = try {
                 withContext(Dispatchers.IO) { updater.downloadAndInstall(url, code) { p -> emit(JSONObject().put("type", "update").put("status", "downloading").put("progress", p.toDouble())) } }
             } catch (e: Exception) { JSONObject().put("error", "The download stopped. Check the Wi-Fi and try again.") }
-            emit(JSONObject().put("type", "update").put("status", if (r.has("error")) "error" else "installing").apply { if (r.has("error")) put("error", r.getString("error")) })
+            emit(JSONObject().put("type", "update").put("status", if (r.has("error")) "error" else "installing").put("silent", r.optBoolean("silent")).apply { if (r.has("error")) put("error", r.getString("error")) })
         }
     }
 

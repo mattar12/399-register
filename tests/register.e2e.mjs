@@ -42,7 +42,10 @@ const BRIDGE = ({ keySet }) => {
   window.RegisterApp = {
     // Sandbox (StripeApi.kt): the test key is the one in use while it's on.
     status: () => JSON.stringify({ ...(st.sandbox ? { keySet: st.testKeySet, mode: st.testKeySet ? "test" : "", pinSet: st.pinSet, sandbox: true, testKeySet: st.testKeySet, mainMode: st.mode }
-      : { keySet: st.keySet, mode: st.mode, pinSet: st.pinSet, sandbox: false, testKeySet: st.testKeySet, mainMode: st.mode }), appPinSet: !!st.appPin }),
+      : { keySet: st.keySet, mode: st.mode, pinSet: st.pinSet, sandbox: false, testKeySet: st.testKeySet, mainMode: st.mode }), appPinSet: !!st.appPin,
+      kiosk: { build: false, owner: false, wanted: true, locked: false, pkg: "org.troop399.register.kiosk", ...JSON.parse(localStorage.getItem("fake.kiosk") || "{}") } }),
+    // The kiosk build (Kiosk.kt): fake.kiosk = { build, owner, wanted }.
+    kiosk: (pin, what) => { if (pin !== st.pin) return JSON.stringify({ ok: false, error: "Wrong settings PIN." }); const k = JSON.parse(localStorage.getItem("fake.kiosk") || "{}"); if (what === "leave") k.wanted = false; if (what === "resume") k.wanted = true; if (what === "remove") { k.owner = false; k.wanted = true; } localStorage.setItem("fake.kiosk", JSON.stringify(k)); window.__app.calls.push(["kiosk", what]); return JSON.stringify({ ok: true }); },
     // The app lock (StripeApi.kt saveAppPin / checkAppPin).
     checkAppPin: (p) => !st.appPin || p === st.appPin,
     saveAppPin: (sp, p) => { if (st.pinSet && sp !== st.pin) return JSON.stringify({ ok: false, error: "Wrong settings PIN." }); if (p && !/^\d{4}$/.test(p)) return JSON.stringify({ ok: false, error: "The app PIN is 4 digits." }); st.appPin = p || ""; save(); return JSON.stringify({ ok: true, message: p ? "App PIN saved." : "App PIN off." }); },
@@ -65,7 +68,7 @@ const BRIDGE = ({ keySet }) => {
     // fake.paid: the PaymentIntents the test says the reader took (kept across a reload).
     // Self update (Updater.kt): fake.update in localStorage says a newer release exists.
     checkUpdate: () => { const v = localStorage.getItem("fake.update"); send({ type: "update", status: "checked", available: !!v, version: v || "1.0.test", current: "1.0.test", code: 99, ready: localStorage.getItem("fake.ready") === "1", url: "https://github.com/mattar12/399-register/releases/download/v1.0.99/399-Register-1.0.99.apk" }); },
-    installUpdate: (url) => { window.__app.calls.push(["installUpdate", url]); send({ type: "update", status: "downloading", progress: 0.5 }); setTimeout(() => send({ type: "update", status: "installing" }), 60); },
+    installUpdate: (url) => { window.__app.calls.push(["installUpdate", url]); const silent = !!JSON.parse(localStorage.getItem("fake.kiosk") || "{}").owner; send({ type: "update", status: "downloading", progress: 0.5 }); setTimeout(() => send({ type: "update", status: "installing", silent }), 60); },
     check: (pi) => { const paid = (JSON.parse(localStorage.getItem("fake.paid") || "[]")).includes(pi); send({ type: "check", pi, paid, amount: 0, brand: "visa", last4: "4242", status: paid ? "succeeded" : "requires_payment_method" }); },
   };
   window.__approve = () => send({ type: "payment", status: "succeeded", pi: window.__app.pi, brand: "mastercard", last4: "5100", paid: true });
@@ -761,6 +764,77 @@ test("399 Trees: after a tree, the tree accessories to add; after a wreath, a ha
     await page.locator(".reg-item", { hasText: "Wreath (Small)" }).click();
     await page.waitForTimeout(200);
     assert.equal(await page.locator("#reg-sheet[open] #reg-hanger-yes").count(), 0, "3 hangers for 3 wreaths: no question");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+// ---------- Dec 6, 2026: the kiosk build ----------
+const settingsOpen = async (page) => {
+  await page.locator(".reg-icon[aria-label='Menu']").click();
+  await page.locator(".reg-mrow", { hasText: "Settings" }).click();
+  for (const d of "2468") await page.locator("#reg-sheet .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
+};
+test("399 Trees Kiosk: Settings shows the one USB command before setup; then leave, back on, and remove (two taps)", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await page.evaluate(() => localStorage.setItem("fake.kiosk", JSON.stringify({ build: true, owner: false })));
+  await page.reload(); await page.waitForSelector(".reg-item");
+  await settingsOpen(page);
+  assert.match(await page.locator("#reg-kiosk").textContent(), /not set up yet/);
+  assert.equal(await page.locator(".reg-cmd").textContent(), "adb shell dpm set-device-owner org.troop399.register.kiosk/org.troop399.register.KioskAdmin");
+  await layout(page, "kiosk not set up", 960);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => localStorage.setItem("fake.kiosk", JSON.stringify({ build: true, owner: true, wanted: true })));
+  await page.reload(); await page.waitForSelector(".reg-item");
+  await settingsOpen(page);
+  assert.match(await page.locator("#reg-kiosk").textContent(), /Kiosk mode is on/);
+  await page.screenshot({ animations: "disabled", path: `${OUT}29-kiosk-settings-960.png` });
+  await page.locator("#reg-kiosk-leave").click();
+  await page.waitForSelector("#reg-toast:has-text('Kiosk mode off')");
+  await settingsOpen(page);
+  await page.locator("#reg-kiosk-resume").click();
+  await page.waitForSelector("#reg-toast:has-text('Kiosk mode on')");
+  await settingsOpen(page);
+  await page.locator("#reg-kiosk-remove").click();
+  assert.match(await page.locator("#reg-kiosk-remove").textContent(), /Tap again/);
+  await page.locator("#reg-kiosk-remove").click();
+  await page.waitForSelector("#reg-toast:has-text('Kiosk removed')");
+  assert.deepEqual((await page.evaluate(() => window.__app.calls.filter((c) => c[0] === "kiosk"))).map((c) => c[1]), ["leave", "resume", "remove"]);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees Kiosk: a downloaded update installs by itself once the register sits idle with no sale; the regular app never does", async () => {
+  for (const owner of [true, false]) {
+    const { ctx, page, errors } = await tablet(LAND);
+    await page.clock.install();
+    await page.evaluate((o) => { localStorage.setItem("fake.kiosk", JSON.stringify({ build: o, owner: o })); localStorage.setItem("fake.update", "1.0.99"); localStorage.setItem("fake.ready", "1"); }, owner);
+    await page.reload(); await page.waitForSelector("#reg-update");
+    // A sale on the register: never mid sale.
+    await page.locator(".reg-item").first().click();
+    await page.clock.fastForward("05:00");
+    assert.equal(await page.evaluate(() => window.__app.calls.filter((c) => c[0] === "installUpdate").length), 0, "not with a sale open");
+    await page.locator(".reg-clear").click(); await page.locator(".reg-clear").click();
+    await page.clock.fastForward("02:00");
+    assert.equal(await page.evaluate(() => window.__app.calls.filter((c) => c[0] === "installUpdate").length), 0, "not until 3 quiet minutes");
+    await page.clock.fastForward("02:00");
+    const n = await page.evaluate(() => window.__app.calls.filter((c) => c[0] === "installUpdate").length);
+    assert.equal(n, owner ? 1 : 0, owner ? "the kiosk installs it" : "the regular app waits for a tap");
+    if (owner) await page.waitForSelector("#reg-toast:has-text('reopens by itself')");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+test("399 Trees Kiosk: the kiosk card fits at 600 and 375", async () => {
+  for (const [size, w, name] of [[PORT, 600, "600"], [PHONE, 375, "375"]]) {
+    const { ctx, page, errors } = await tablet(size);
+    await page.evaluate(() => localStorage.setItem("fake.kiosk", JSON.stringify({ build: true, owner: false })));
+    await page.reload(); await page.waitForSelector(".reg-item");
+    await settingsOpen(page);
+    await page.locator("#reg-kiosk").scrollIntoViewIfNeeded();
+    await layout(page, `kiosk card ${name}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}30-kiosk-${name}.png` });
     assert.deepEqual(errors, []);
     await ctx.close();
   }

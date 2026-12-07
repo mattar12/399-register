@@ -47,7 +47,9 @@ class Updater(private val activity: MainActivity) {
             var url = ""
             if (assets != null) for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
-                if (a.optString("name").endsWith(".apk")) { url = a.optString("browser_download_url"); break }
+                // Each build takes its own APK: the kiosk build the -Kiosk one, the app the other.
+                val n = a.optString("name")
+                if (n.endsWith(".apk") && n.contains("Kiosk") == BuildConfig.KIOSK) { url = a.optString("browser_download_url"); break }
             }
             val available = code > BuildConfig.VERSION_CODE && url.isNotBlank()
             if (!available) clearOld()
@@ -96,6 +98,8 @@ class Updater(private val activity: MainActivity) {
     // first with progress, then Android's install screen.
     fun downloadAndInstall(url: String, code: Int, progress: (Float) -> Unit): JSONObject {
         val f = prefetch(url, code, progress) ?: return JSONObject().put("error", "The download stopped. Check the Wi-Fi and try again.")
+        // The kiosk as device owner installs with no taps and reopens itself (Kiosk.kt).
+        if (activity.kiosk.installSilently(f)) return JSONObject().put("ok", true).put("silent", true)
         activity.runOnUiThread { install(f) }
         return JSONObject().put("ok", true)
     }
