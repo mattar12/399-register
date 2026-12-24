@@ -1,5 +1,6 @@
 <!-- Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
-     Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved. -->
+     Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
+     Updates: Dec 24, 2026: offline cards, receipts, reader updates, new payment rules. -->
 # CLAUDE.md: 399 Trees (first named 399 Register)
 
 The tree lot's tablet card register, a separate Android app (Dec 6, 2026). Read README.md first.
@@ -46,8 +47,8 @@ Rules:
   Reopen on MY_PACKAGE_REPLACED). The workflow attaches the app APK first and the kiosk APK in a
   second step: copies before 1.0.14 take the first .apk on the release. Updater picks the asset
   whose name has "Kiosk" exactly when BuildConfig.KIOSK.
-- App PIN (Matt chose 1225): set on the tablet, stored as a salted hash (StripeApi.kt). Never
-  put the PIN itself in this repo: it's public.
+- App PIN: set on the tablet, stored as a salted hash (StripeApi.kt). Never
+  put a real PIN in this repo (code, notes or tests): it's public.
 - The page (app/src/main/assets) is served by MainActivity at https://399trees.netlify.app/_register/
   from the APK (WebViewAssetLoader), so its /api calls are same origin. base.css and fonts/ are
   copies from the tree lot app's public/ (styles.css with url(/fonts/ made relative): copy again
@@ -55,9 +56,20 @@ Rules:
 - The Stripe key never reaches the page. The page asks RegisterApp.status() (keySet, mode,
   pinSet, sandbox, testKeySet, appPinSet) and saves through saveSettings() / saveTestKey() /
   saveAppPin() / setSandbox(); StripeApi.kt keeps the key and a salted PIN hash.
-- A PaymentIntent's idempotency key is pi-<sale id>-<cents>, so a retry never charges twice.
-  "succeeded" goes to the page only after Stripe says the PaymentIntent is paid for the sale's
-  amount. A card in flight is kept in localStorage reg.paying and settled on the next open.
+- One live PaymentIntent per sale, made by the Terminal SDK (create, collect, confirm in
+  ReaderBridge.charge). Before confirm nothing can be charged, so trouble is a plain "failed".
+  From confirm on, a lost answer is "unsure": it's settled with Stripe (StripeApi.settle: paid, or
+  canceled) before that sale is charged again. Never offer a retry or cash on an unsure payment.
+- "succeeded" goes to the page only when Stripe says the PaymentIntent is paid for the sale's
+  amount, or with offline: true when the SDK has saved the card on the tablet. A card in flight is
+  in localStorage reg.paying, one set aside in reg.unsure; both are settled by checkSale(sid, pi).
+- Cards without Wi-Fi (Matt, Dec 24, 2026): off by default; only within the leader's limits
+  (OfflineLog.kt), which the app checks, not the page. Over them, the SDK gets REQUIRE_ONLINE. The
+  key and the sandbox switch are refused while any card is waiting (they need the key they were
+  taken under). A later decline never changes the recorded sale: it shows until a leader dismisses
+  it (reg.fixseen).
+- Receipts: Stripe sends them (receipt_email on the paid PaymentIntent). The address lives in
+  reg.rcptq until Stripe has it or refuses it, and nowhere else: not in the log, not on the site.
 - A sale is never blocked: cash queues in reg.salesq; the site refuses a sale whose cashier
   isn't clocked in (409), the tablet keeps retrying, and after five the site records it flagged.
 - Card sales have no Undo (money moved): void in the tree lot app's Sales, refund in Stripe.
@@ -66,4 +78,5 @@ Rules:
   commit a key, password or keystore. The release tag v1.0.<build> must stay that shape: the
   app compares <build> with its versionCode.
 - After a change: run tests/register.e2e.mjs, push to mattar12/399-register, check the Actions
-  build is green, put the new APK in apk/. The tablet picks it up through Update.
+  build is green (a push or merge to main IS the release: tablets download it. Never run the
+  workflow by hand on a branch: that publishes a release too. Build a branch locally with gradle), put the new APK in apk/. The tablet picks it up through Update.

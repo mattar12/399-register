@@ -1,5 +1,8 @@
 // Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
 // Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
+// Updates:
+//   Dec 24, 2026: emailed receipts, Stripe's offline switch, settle(); the reader's SDK now makes
+//                 the payment (ReaderBridge.kt), so createIntent is gone.
 package org.troop399.register
 
 import android.content.Context
@@ -92,7 +95,7 @@ class StripeApi(context: Context) {
     }
 
     // ---------- the app PIN ----------
-    // Matt, Dec 6, 2026: "We also need to pin protect the app. Pin should be 1225." Everyone at the
+    // Matt, Dec 6, 2026: "We also need to pin protect the app." Everyone at the
     // lot types it to open the app; the settings PIN stays the leaders' own. It's set on the tablet
     // (Settings) and kept here as a salted hash, never in the code: the GitHub repo is public.
     val appPinSet: Boolean get() = prefs.contains("appPinHash")
@@ -165,13 +168,6 @@ class StripeApi(context: Context) {
 
     fun connectionToken(): String = call("POST", "/terminal/connection_tokens", mapOf("location" to locationId())).getString("secret")
 
-    // One PaymentIntent per sale and amount: a retry gets the same one back, never a second charge.
-    fun createIntent(sid: String, amount: Long, summary: String): JSONObject = call("POST", "/payment_intents", mapOf(
-        "amount" to amount.toString(), "currency" to "usd", "payment_method_types[]" to "card_present",
-        "capture_method" to "automatic", "description" to summary.take(200).ifBlank { "Tree lot sale" },
-        "statement_descriptor_suffix" to "TREES", "metadata[sid]" to sid, "metadata[app]" to "399 Trees",
-    ), idem = "pi-$sid-$amount")
-
     fun cancelIntent(id: String) = try { call("POST", "/payment_intents/$id/cancel") } catch (e: Exception) { JSONObject() }
 
     // What was really paid: status, amount, and the card's brand and last 4.
@@ -181,6 +177,31 @@ class StripeApi(context: Context) {
         val st = pi.optString("status")
         return JSONObject().put("pi", id).put("paid", st == "succeeded" || st == "requires_capture").put("status", st)
             .put("amount", pi.optLong("amount")).put("brand", cp?.optString("brand") ?: "").put("last4", cp?.optString("last4") ?: "")
+    }
+
+    // The final word on a payment whose answer never arrived (the Wi-Fi dropped partway). If it
+    // isn't paid it's canceled and asked about again, so afterward it can never be charged late.
+    // Anything still undecided is an error: the caller must not take the money a second time.
+    fun settle(id: String): JSONObject {
+        var v = intent(id)
+        if (!v.optBoolean("paid") && v.optString("status") != "canceled") { cancelIntent(id); v = intent(id) }
+        if (!v.optBoolean("paid") && v.optString("status") != "canceled") throw StripeError(0, "unsettled", "Stripe hasn't decided this payment yet (${v.optString("status")}).")
+        return v
+    }
+
+    // Stripe emails its own receipt when a paid PaymentIntent is given an address. It already
+    // holds every line the card networks require. Test payments never send an email.
+    fun emailReceipt(pi: String, email: String) { call("POST", "/payment_intents/$pi", mapOf("receipt_email" to email)) }
+
+    // Stripe refuses cards without internet until "offline mode" is on for the reader's location.
+    // It's a Terminal configuration: the location's own one is changed, or one is made for it, so
+    // nothing else in the troop's Stripe account changes.
+    fun enableOffline() {
+        val loc = locationId()
+        val own = call("GET", "/terminal/locations/$loc").let { if (it.isNull("configuration_overrides")) "" else it.optString("configuration_overrides") }
+        if (own.isNotBlank()) { call("POST", "/terminal/configurations/$own", mapOf("offline[enabled]" to "true")); return }
+        val made = call("POST", "/terminal/configurations", mapOf("name" to LOCATION_NAME, "offline[enabled]" to "true")).getString("id")
+        call("POST", "/terminal/locations/$loc", mapOf("configuration_overrides" to made))
     }
 
     companion object { const val LOCATION_NAME = "Troop 399 Tree Lot" }

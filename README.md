@@ -1,5 +1,6 @@
 <!-- Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
-     Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved. -->
+     Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
+     Updates: Dec 24, 2026: cards without Wi-Fi, emailed receipts, reader updates. -->
 # 399 Trees
 
 The Troop 399 tree lot's card register: a separate Android app for the Galaxy Tab A 8.0
@@ -29,7 +30,17 @@ file carries that header; new files get it too.
   ReaderBridge.kt): it makes the PaymentIntent, takes the card on the reader, and records the
   sale only after Stripe says it's paid for the right amount. The card's brand and last 4 come
   from Stripe and are kept in the tablet's own log (menu > Today on this tablet).
-- **Cash** works with no internet: sales wait on the tablet and send later. Cards need Wi-Fi.
+- **Cash** works with no internet: sales wait on the tablet and send later.
+- **Cards without Wi-Fi** (Dec 24, 2026): off until a leader turns it on with two dollar limits.
+  See "Cards when the Wi-Fi is down" below.
+- **Not sure**: if Stripe's answer never arrives, the tablet says so and offers no second try and
+  no cash, because the customer could pay twice. **Check again** asks Stripe. **Set it aside** frees
+  the register; the tablet asks every minute, then records the sale or says it wasn't charged.
+- **Receipts** (Dec 24, 2026): after a card sale, **Email a receipt** (or later, menu > Today on
+  this tablet). Stripe writes and sends it. The address stays on the tablet only until Stripe has
+  it. Test and sandbox payments never send an email. Cash sales have no receipt.
+- **Reader updates**: ones Stripe requires install while the reader connects. For optional ones,
+  tap the reader chip > **Update reader** at a quiet time.
 - **Trees** (Dec 6, 2026): tap Fraser or Balsam, type the tag price, then the tablet asks "Yes,
   pink tag?" for the size that price falls in. If the tag is a different color, tap that color
   instead; the sale is counted as that size. The swatches on each tree button are its sizes.
@@ -52,8 +63,8 @@ file carries that header; new files get it too.
   questions come on one screen. The form's address is DISPOSAL_FORM in register.js and the QR
   is made by scripts/make-qr.mjs; for a new season's form, change both and rerun it.
 - **Cashier**: adults only, picked from the adults clocked in.
-- **App PIN**: a leader sets it in Settings (Matt chose 1225; it's typed in on the tablet, never
-  written in the code, because the GitHub repo is public). The app opens locked, and locks again
+- **App PIN**: a leader sets it in Settings (it's typed in on the tablet and never
+  written in this folder, because the GitHub repo is public). The app opens locked, and locks again
   after 30 minutes with no taps or 2 minutes in the background, never during a card payment.
   Five wrong tries wait 30 seconds. Settings > Turn the app PIN off removes it.
 - **Sandbox key built in**: the sandbox's Stripe TEST key comes from the GitHub secret
@@ -93,6 +104,37 @@ items, then **Card** or **Cash**.
 
 **Refunds and mistakes**: a leader voids the sale in the tree lot app's Sales; a card is
 refunded in the Stripe Dashboard > Payments. Cash sales have a 5 second Undo on the tablet.
+
+## Cards when the Wi-Fi is down
+
+Stripe saves the card on the tablet, encrypted, and charges it by itself when the internet is
+back. If the bank declines it then, the customer is gone and **the troop loses that sale**. The two
+limits cap how much that can be.
+
+**Turn it on** (once per tablet, with Wi-Fi):
+1. Menu > Settings (leaders) > **Cards without Wi-Fi**. Type the most for one sale and the most
+   that can wait on the tablet at once, then **Turn on with these limits**.
+2. The app also turns on Stripe's own offline switch. If the restricted key isn't allowed to, the
+   app says so: do it in Stripe Dashboard > Terminal > Locations > Troop 399 Tree Lot > Offline mode.
+3. Wait 10 minutes, then disconnect the reader and connect it again while there's still Wi-Fi.
+
+**Each day**: connect the reader once while there's Wi-Fi. Stripe only allows cards without
+internet on a reader that has connected online at this location and was updated in the last 30 days.
+
+**While cards are waiting**, a note on the register shows how many and how much:
+- Tap or insert only. Swiping doesn't work without internet.
+- Keep the tablet on, and open the app on Wi-Fi before the day ends.
+- **Never uninstall the app, clear its data or reset the tablet**: the waiting payments are lost.
+- The Stripe key and the sandbox switch are locked until they've been sent.
+
+**If one is declined later**, a gold bar says a card payment needs a leader. It shows the sale, the
+time, the cashier and the card. The sale is still in Sales as paid, so void it there if the money
+isn't coming, then tap **A leader took care of it**.
+
+## Emailed receipts: before the first live season
+
+Stripe prints the business details on every receipt. In the live account, fill in Dashboard >
+Settings > Business > Public details: the troop's name, support email, support address and phone.
 
 ## Two versions: the app and the kiosk
 
@@ -137,7 +179,7 @@ a factory reset. Do it off season (January is good); the Stripe key and PINs are
    It should answer "Success: Device owner set". ("Not allowed ... already several accounts"
    means an account got added: remove it in Settings > Accounts, or reset again.)
 6. **Open 399 Trees Kiosk.** It locks in. Menu > Settings: the Stripe key, the settings PIN, the
-   app PIN (1225) and the sandbox setting, as on any tablet.
+   app PIN and the sandbox setting, as on any tablet.
 7. Optional: turn USB debugging back off (Settings > Developer options, after Leave kiosk mode).
 
 To undo: Settings > Remove kiosk mode, or a factory reset.
@@ -181,6 +223,10 @@ secrets and the Stripe key only on the tablet. Never commit either.
 test server (the "399 Tree Lot App" folder next to this one) with the app's bridge faked:
 cash, card with a decline and retry, cancel, an interrupted payment, first run settings and the
 PIN, updates, the tag check, the VIP question (QR and form), Tip, adult cashiers, no scroll jump,
-and the layouts at 960 x 600, 600 x 960 and 375 px, light and dark. From this folder:
+cards with no Wi-Fi (charged later, declined later), payments nobody is sure about, emailed
+receipts, reader updates, and the layouts at 960 x 600, 600 x 960 and 375 px, light and dark. From this folder:
 `TZ=America/Chicago node --test tests/register.e2e.mjs`. Screenshots go to tests/output/.
-The Kotlin side is checked by the GitHub build; the reader itself only on the tablet.
+The Kotlin side is checked by the GitHub build; the reader itself, real
+offline payments and Stripe's emails only on a tablet.
+
+PINs in the tests are made up, or come from the tree lot app's test server. Never type a real one there.
