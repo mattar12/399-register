@@ -379,6 +379,8 @@
         const s = log.find((y) => y.sid === x.sid) || {};
         return { sid: x.sid, total: x.cents, at: s.at || new Date(x.at).toISOString(), by: s.by || "", what: s.what || "", card: cardText(x), why: `Declined after the Wi-Fi came back: ${(x.error || "the bank said no").replace(/\.+$/, "")}. The sale is still in Sales as paid.` };
       }),
+      ...(offline.rows || []).filter((x) => x.late && x.status === "paid" && !seen.includes(x.sid)).map((x) => ({ sid: x.sid, total: x.cents, at: new Date(x.at).toISOString(), by: "", what: "", card: cardText(x),
+        why: "The tablet said this card didn't go through, but it was charged later. Look in Sales for the same amount: if they paid another way, refund this one in the Stripe Dashboard. If not, ring it up." })),
       ...notCharged().map((x) => ({ ...x, why: "This card was never charged, and the sale isn't recorded. If they took the items, ring it up again when you've been paid." })),
     ];
   }
@@ -839,6 +841,10 @@
   }
   // reg.paying: { sid, total, lines, pi? } from the tap on Card until it's recorded or canceled.
   function charge(again = null) {
+    // An earlier card is still unsettled (the app closed partway): that one first. Its record must
+    // not be replaced, and this could be the same customer, who'd pay twice.
+    const old = getJ("reg.paying");
+    if (old?.sid && old.sid !== again?.sid) return cardUnsure(`An earlier card payment (${money(old.total)}) is still being checked.`, old);
     const lines = again?.lines || cart.map(wire);
     const t = lines.reduce((a, x) => a + x.each * x.qty, 0);
     const pay = again || { sid: newSid(), total: t, lines, at: new Date().toISOString(), by: cashier?.name || "" };
@@ -929,7 +935,7 @@
       el("button", { type: "button", id: "reg-receipt-send", class: "btn btn-go reg-wide", onclick: () => {
         const to = mail.value.trim();
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) { err.textContent = "That email doesn't look right."; err.hidden = false; mail.focus(); return; }
-        setJ("reg.rcptq", [...rcptQueue().filter((x) => x.sid !== sale.sid), { sid: sale.sid, pi: card.pi || "", email: to }]);
+        setJ("reg.rcptq", [...rcptQueue().filter((x) => x.sid !== sale.sid), { sid: sale.sid, pi: card.pi || "", email: to, mode: rcptMode() }]);
         back();
         toast(sandboxOn() || stripe.mode === "test" ? "Test mode: Stripe doesn't email test receipts." : card.offline ? "The receipt goes out once the card is charged." : "Sending the receipt.");
         sendReceipts();
@@ -938,11 +944,23 @@
     setTimeout(() => mail.focus(), 50);
   }
   // One at a time per sale. The address is deleted as soon as Stripe has it, or can't use it.
-  function sendReceipts() { if (native?.emailReceipt) for (const x of rcptQueue()) native.emailReceipt(x.sid, x.pi, x.email); }
+  // Only under the Stripe key the card was taken with: another account doesn't know the payment.
+  const rcptMode = () => `${sandboxOn() ? "sandbox" : "main"} ${stripe.mode || ""}`;
+  const rcptSending = new Map(); // sale id -> the address Stripe is being given right now
+  function sendReceipts() {
+    if (!native?.emailReceipt) return;
+    for (const x of rcptQueue()) {
+      if (rcptSending.has(x.sid) || x.mode !== rcptMode()) continue;
+      rcptSending.set(x.sid, x.email);
+      native.emailReceipt(x.sid, x.pi, x.email);
+    }
+  }
   function onReceipt(e) {
+    const to = rcptSending.get(e.sid); rcptSending.delete(e.sid);
     if (!e.ok && !e.bad) return; // no internet, or the card isn't charged yet: tried again later
-    if (!rcptQueue().some((x) => x.sid === e.sid)) return;
-    setJ("reg.rcptq", rcptQueue().filter((x) => x.sid !== e.sid));
+    // A second address typed while the first was being sent stays, and goes next.
+    setJ("reg.rcptq", rcptQueue().filter((x) => x.sid !== e.sid || x.email !== to));
+    if (rcptQueue().some((x) => x.sid === e.sid)) setTimeout(sendReceipts, 0);
     if (e.bad) toast(`The receipt couldn't be sent: ${e.error || "Stripe refused the address."}`, 6000);
   }
   // The app closed during a card payment: Stripe (or the tablet, for a saved card) says what happened.
@@ -1082,6 +1100,8 @@
         stripe.pinSet || !native ? el("button", { type: "button", id: "reg-sbx-flip", class: `btn ${sbx ? "btn-go" : "btn-ghost"} reg-wide`, onclick: flip }, icon("bolt"), sbx ? "Turn sandbox off" : "Turn sandbox on") : el("p", { class: "reg-hint", text: "Save a settings PIN first." })),
       err,
       el("button", { type: "button", class: "btn btn-go reg-wide", onclick: () => {
+        // An unsettled card can only be looked up with the key it was taken under.
+        if ((key.value.trim() || testKey.value.trim()) && (getJ("reg.paying") || unsure().length)) { err.textContent = "A card payment is still being checked with Stripe. Connect to the Wi-Fi, give it a minute, then change the key."; err.hidden = false; return; }
         const r = fromApp(() => native.saveSettings(pin, key.value.trim(), newPin.value.trim()), { ok: false, error: "The app didn't answer." });
         if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
         if (appPin.value.trim()) {

@@ -50,6 +50,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -331,6 +332,7 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
             val amount = cents.toLong()
             val before = storedCount()
             var confirming = false
+            var settled = false // the page has its answer
             var id: String? = null
             try {
                 // This sale was tried before and never got an answer: settle that one first.
@@ -357,11 +359,16 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
                 askCard = if (id == null) "No Wi-Fi: tap or insert the card. Swiping won't work" else "Tap, insert or swipe the card on the reader"
                 prompt(askCard)
                 val collected = t.collectPaymentMethod(intent)
-                confirming = true
-                val done = t.confirmPaymentIntent(collected)
-                finish(sid, amount, done)
+                // Past here Cancel is too late: stopping the SDK while it charges or saves the card
+                // would leave nobody knowing which. It runs to its own answer, and that's what counts.
+                withContext(NonCancellable) {
+                    confirming = true
+                    val done = t.confirmPaymentIntent(collected)
+                    finish(sid, amount, done)
+                    settled = true
+                }
             } catch (e: CancellationException) {
-                withContext(NonCancellable) { if (confirming) afterConfirmTrouble(sid, amount, id, before, null) else { drop(); payment("canceled") } }
+                if (!settled) withContext(NonCancellable) { if (confirming) afterConfirmTrouble(sid, amount, id, before, null) else { drop(); payment("canceled") } }
             } catch (e: TerminalException) {
                 val code = e.errorCode.toString()
                 when {
@@ -399,7 +406,7 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
         val row = JSONObject().put("cents", amount).put("status", "stored").put("pi", done?.id ?: "").put("brand", c?.brand ?: "").put("last4", c?.last4 ?: "")
         // The Wi-Fi can come back and the card be sent before this line runs: never undo that answer.
         if (offlineLog.find(sid)?.optString("status").let { it == null || it == "stored" }) offlineLog.put(sid, row)
-        else offlineLog.put(sid, JSONObject().put("cents", amount).put("brand", c?.brand ?: "").put("last4", c?.last4 ?: ""))
+        else offlineLog.put(sid, JSONObject().put("cents", amount).put("brand", c?.brand ?: "").put("last4", c?.last4 ?: "").put("late", false))
         offlineLog.end(); currentPi = null
         payment("succeeded", JSONObject(row.toString()).put("offline", true))
         sendOffline()
@@ -407,12 +414,18 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
     // Something went wrong after the card was handed over. In order: did the SDK save it? Did
     // Stripe charge it? If nobody can say yet, the page is told so, never "it failed".
     private suspend fun afterConfirmTrouble(sid: String, amount: Long, id: String?, before: Int, why: String?) {
-        if (storedCount() > before || offlineLog.find(sid) != null) { saved(sid, amount, null); return }
+        if (savedAfterAll(sid, before)) { saved(sid, amount, null); return }
         if (id == null) { drop(); if (why == null) payment("canceled") else failed(why); return }
         val v = withContext(Dispatchers.IO) { runCatching { stripe.settle(id) }.getOrNull() }
         if (v == null) { notSure(sid, id); return }
         offlineLog.end(); currentPi = null
         if (v.optBoolean("paid")) payment("succeeded", v) else if (why == null) payment("canceled") else failed(why)
+    }
+    // Did the SDK save this card? Its count can lag the save by a moment, so a "no" is only
+    // believed after a few looks: a wrong "no" would let the customer pay twice.
+    private suspend fun savedAfterAll(sid: String, before: Int): Boolean {
+        repeat(6) { if (storedCount() > before || offlineLog.find(sid) != null) return true; delay(500) }
+        return storedCount() > before || offlineLog.find(sid) != null
     }
     private fun notSure(sid: String, id: String) {
         unsure = sid to id; currentPi = null
@@ -444,7 +457,7 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
                     row != null -> JSONObject(row.toString()).put("paid", true).put("offline", true)
                     // Without the SDK running, nobody can say whether it saved the card.
                     !Terminal.isInitialized() -> JSONObject().put("error", "The card reader hasn't started yet.")
-                    b != null && storedCount() > b.optInt("before") -> {
+                    b != null && savedAfterAll(sid, b.optInt("before")) -> {
                         offlineLog.put(sid, JSONObject().put("cents", b.optLong("cents")).put("status", "stored").put("pi", pi))
                         JSONObject().put("paid", true).put("offline", true).put("pi", pi)
                     }
@@ -463,6 +476,9 @@ class ReaderBridge(private val activity: MainActivity, private val web: WebView)
         val sid = paymentIntent.metadata?.get("sid") ?: return
         val card = paymentIntent.offlineDetails?.cardPresentDetails
         val row = JSONObject().put("cents", paymentIntent.amount).put("pi", paymentIntent.id ?: "")
+        // No row means the cashier was never told this card was saved. saved() clears it if it's
+        // only a moment behind; otherwise a leader has to look, since they may have paid twice.
+        if (offlineLog.find(sid) == null) row.put("late", true)
         if (card != null && !card.last4.isNullOrBlank()) row.put("brand", card.brand ?: "").put("last4", card.last4 ?: "")
         when {
             // Still on the tablet: this try failed (the Wi-Fi again), and the SDK will try again.

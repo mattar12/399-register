@@ -20,6 +20,8 @@ import org.json.JSONObject
 //          "paid"      sent, and Stripe charged it
 //          "declined"  sent, and the bank said no: the troop is out this money
 //
+//   late true          Stripe charged it, but the tablet had told the cashier it didn't go through
+//
 // commit() and not apply(): a row must be on disk before the cashier is told "approved", in
 // case the battery dies the next second.
 class OfflineLog(context: Context) {
