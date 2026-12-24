@@ -1,5 +1,8 @@
 // Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
 // Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
+// Updates:
+//   Dec 24, 2026: cards with no Wi-Fi up to a leader's dollar limits, emailed card receipts, an
+//                 Update reader button, and "not sure" payments settled by themselves.
 //
 // 399 Trees (Dec 6, 2026; first named 399 Register, renamed the same day, Matt: "i dont like
 // 'register'....make it something like 399 Trees"): the tree lot's tablet register, a separate
@@ -43,7 +46,7 @@
 //   stay on the tablet (reg.sbx.log, reg.sbx.vip) and never reach the site; cards use the
 //   sandbox's own Stripe TEST key (StripeApi.kt), so no real card is charged. The site is still
 //   read (prices, SKUs, who's clocked in): reading changes nothing there. A striped bar says so.
-//   App PIN ("We also need to pin protect the app. Pin should be 1225"): the app opens locked
+//   App PIN ("We also need to pin protect the app. ..."): the app opens locked
 //   when a leader has set an app PIN in Settings, and locks again after 30 minutes with no taps
 //   or when it comes back after 2 minutes in the background. Never during a card payment. The
 //   PIN is set on the tablet, not written in this code: the GitHub repo is public. Five wrong
@@ -75,11 +78,21 @@
 //   /api/vip "add", the same as the VIP tab's Add a VIP, with the cashier as who added them.
 //
 // Card, through window.RegisterApp (ReaderBridge.kt): charge(sid, cents, summary) makes the
-// Stripe PaymentIntent on the tablet (the same sale id and amount always give the same one, so
-// a retry never charges twice), takes the card on the reader, then asks Stripe what was paid
+// Stripe PaymentIntent on the tablet (an earlier try at the same sale is settled first, so a
+// retry never charges twice), takes the card on the reader, then asks Stripe what was paid
 // and reports the card's brand and last 4. The sale is recorded only on "succeeded". A payment
 // in flight is kept in reg.paying, so if the app closes mid-payment the next open asks Stripe
 // and records it if it went through.
+//
+// Dec 24, 2026 (Matt approved the plan that day):
+//   No Wi-Fi: the app may save a card on the tablet and charge it when the internet is back
+//   (OfflineLog.kt), only within the limits a leader typed in Settings. The sale is recorded like
+//   any card sale. If the bank declines it later, a gold notice stays up until a leader deals with it.
+//   Not sure: when the answer from Stripe never arrives, the page never says "failed" (the card may
+//   have been charged). Check again asks Stripe; Set it aside keeps it in reg.unsure and asks every
+//   minute, then records the sale or says it wasn't charged.
+//   Receipt: Approved offers Email a receipt. Stripe writes and sends it; the address waits in
+//   reg.rcptq only until Stripe has it.
 // Without the app (a plain browser, for testing) Card is run on a reader by hand, like the phone.
 //
 // Recorded sales go through reg.salesq (no internet never holds up the line) and are also kept
@@ -250,7 +263,7 @@
   }
   function record(pay, extra = {}, lines = cart, sid = newSid()) {
     const t = lines.reduce((a, x) => a + x.each * x.qty, 0);
-    const sale = { sid, at: new Date().toISOString(), lines: lines.map(wire), total: t, pay, given: extra.given ?? null,
+    const sale = { sid, at: extra.at || new Date().toISOString(), lines: lines.map(wire), total: t, pay, given: extra.given ?? null,
       by: cashier?.name || "", role: cashier?.role || "" };
     // Sandbox: kept in the tablet's sandbox log only. Never queued, so never sent to the site.
     if (!sandboxOn() && !queue().some((x) => x.sid === sale.sid)) setJ("reg.salesq", [...queue(), sale]);
@@ -297,13 +310,16 @@
     })().finally(() => { flushP = null; paintWaiting(); });
     return flushP;
   }
-  addEventListener("online", () => { flush(); sendVips(); });
-  setInterval(() => { flush(); sendVips(); }, 60e3);
+  addEventListener("online", () => { flush(); sendVips(); settleUnsure(); sendReceipts(); });
+  setInterval(() => { flush(); sendVips(); settleUnsure(); sendReceipts(); }, 60e3);
   function waitingText() {
     const q = queue(), n = q.length;
     const slow = sendFailed || q.some((x) => Date.now() - Date.parse(x.at || "") >= 5000);
     const refused = q.filter((x) => x.refused).length;
-    return [n && slow ? `${n} sale${n === 1 ? "" : "s"} saved on this tablet, sending when there's internet.` : "", refused ? `${refused} waiting on a clock-in: the cashier wasn't clocked in.` : ""].filter(Boolean).join(" ");
+    const c = offline.count || 0, u = unsure().length;
+    return [u ? `${u} card payment${u === 1 ? "" : "s"} set aside. Checking with Stripe when there's internet.` : "",
+      c ? `${c} card${c === 1 ? "" : "s"} (${money(offline.cents || 0)}) saved on this tablet, charging when there's Wi-Fi. Keep the tablet on.${offlineErr ? ` Last try: ${offlineErr}` : ""}` : "",
+      n && slow ? `${n} sale${n === 1 ? "" : "s"} saved on this tablet, sending when there's internet.` : "", refused ? `${refused} waiting on a clock-in: the cashier wasn't clocked in.` : ""].filter(Boolean).join(" ");
   }
   function paintWaiting() { const w = $("#reg-waiting"); if (w) { const t = waitingText(); w.textContent = t; w.hidden = !t; } }
 
@@ -329,20 +345,93 @@
   // ---------- the card reader ----------
   // From the app: { type: "reader", status, battery, serial, simulated, progress, message }
   // | { type: "prompt", text } | { type: "intent", pi } | { type: "payment", status, pi, brand, last4, error }
-  // | { type: "check", pi, paid, amount, brand, last4, error }.
-  let payHandler = null, checkHandler = null, reconnectAfter = false;
+  // | { type: "check", sid, pi, paid, offline, amount, brand, last4, error }
+  // | { type: "offline", on, cap, total, count, cents, online, rows, error } | { type: "receipt", sid, ok, bad, wait, error }.
+  let payHandler = null, reconnectAfter = false;
+  const checks = new Map(); // sale id -> what to do with checkSale's answer
   window.__regEvent = (raw) => {
     let e; try { e = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return; }
     if (e.type === "reader") {
-      reader = { ...reader, ...e }; paintReader(); if (readerSheetOpen) readerSheet();
+      reader = { ...reader, update: null, ...e }; paintReader(); if (readerSheetOpen) readerSheet();
       // After a key switch (sandbox on or off) the app drops the reader; connect again with the new key.
       if (e.status === "disconnected" && reconnectAfter) { reconnectAfter = false; if (stripe.keySet) { connectReader(!!getJ("reg.simulated")); return; } }
-      if (e.message && e.status === "disconnected") toast(e.message, 5000);
+      if (e.message && (e.status === "disconnected" || e.status === "connected")) toast(e.message, 5000);
     }
-    else if (e.type === "check") { if (checkHandler) checkHandler(e); }
+    else if (e.type === "check") { const f = checks.get(e.sid); checks.delete(e.sid); if (f) f(e); }
+    else if (e.type === "offline") onOffline(e);
+    else if (e.type === "receipt") onReceipt(e);
     else if (e.type === "update") onUpdate(e);
     else if (payHandler) payHandler(e);
   };
+  // ---------- cards taken with no Wi-Fi, and payments that need a person ----------
+  let offline = native?.offline ? fromApp(() => native.offline(), {}) : {};
+  let offlineErr = "";
+  const fixSeen = () => (Array.isArray(getJ("reg.fixseen")) ? getJ("reg.fixseen") : []);
+  const notCharged = () => (Array.isArray(getJ("reg.notcharged")) ? getJ("reg.notcharged") : []);
+  const unsure = () => (Array.isArray(getJ("reg.unsure")) ? getJ("reg.unsure") : []);
+  const offRow = (sid) => (offline.rows || []).find((x) => x.sid === sid) || null;
+  // Everything that needs a leader: cards declined after the customer left, and cards that turned
+  // out not to be charged after they were set aside. Each stays until someone says it's handled.
+  function troubles() {
+    const seen = fixSeen(), log = [...(getJ("reg.log") || []), ...(getJ("reg.sbx.log") || [])];
+    return [
+      ...(offline.rows || []).filter((x) => x.status === "declined" && !seen.includes(x.sid)).map((x) => {
+        const s = log.find((y) => y.sid === x.sid) || {};
+        return { sid: x.sid, total: x.cents, at: s.at || new Date(x.at).toISOString(), by: s.by || "", what: s.what || "", card: cardText(x), why: `Declined after the Wi-Fi came back: ${(x.error || "the bank said no").replace(/\.+$/, "")}. The sale is still in Sales as paid.` };
+      }),
+      ...(offline.rows || []).filter((x) => x.late && x.status === "paid" && !seen.includes(x.sid)).map((x) => ({ sid: x.sid, total: x.cents, at: new Date(x.at).toISOString(), by: "", what: "", card: cardText(x),
+        why: "The tablet said this card didn't go through, but it was charged later. Look in Sales for the same amount: if they paid another way, refund this one in the Stripe Dashboard. If not, ring it up." })),
+      ...notCharged().map((x) => ({ ...x, why: "This card was never charged, and the sale isn't recorded. If they took the items, ring it up again when you've been paid." })),
+    ];
+  }
+  function onOffline(e) {
+    const { type, error, ...st } = e;
+    offline = st; offlineErr = error || "";
+    paintWaiting(); paintTroubles(); sendReceipts();
+  }
+  function paintTroubles() {
+    const b = $("#reg-trouble"); if (!b) return;
+    const n = troubles().length;
+    b.hidden = !n;
+    b.lastChild.textContent = n === 1 ? "1 card payment needs a leader. Tap to see it." : `${n} card payments need a leader. Tap to see them.`;
+  }
+  function troubleSheet() {
+    const list = troubles();
+    if (!list.length) return closeSheet();
+    openSheet([sheetH("error", "Card payments that need a leader"),
+      el("ul", { class: "reg-slist" }, list.map((x) => el("li", { class: "reg-srow" },
+        el("div", { class: "reg-srow-t" }, el("strong", { text: money(x.total) }), el("span", { text: [new Date(x.at).toLocaleDateString("en-US", { month: "short", day: "numeric" }), timeOf(x.at), x.by, x.card].filter(Boolean).join(" · ") })),
+        el("p", { class: "reg-srow-w", text: x.what }), el("p", { class: "reg-warn", text: x.why }),
+        el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => {
+          setJ("reg.fixseen", [...fixSeen(), x.sid].slice(-300)); setJ("reg.notcharged", notCharged().filter((y) => y.sid !== x.sid));
+          paintTroubles(); troubleSheet();
+        } }, icon("check"), "A leader took care of it")))),
+      el("p", { class: "reg-hint", text: "A leader voids a sale in the tree lot app's Sales if the trees came back." }),
+      ghost("Close", closeSheet)], "wide");
+  }
+  // Set aside as "not sure": asked again every minute until Stripe can say.
+  function settleUnsure() {
+    if (!native) return;
+    for (const p of unsure()) {
+      if (checks.has(p.sid)) continue;
+      checks.set(p.sid, (e) => {
+        if (e.error) return;
+        setJ("reg.unsure", unsure().filter((x) => x.sid !== p.sid));
+        if (e.paid) { recordLate(p, e); toast(`The ${money(p.total)} card did go through. It's recorded.`, 6000); }
+        else { setJ("reg.notcharged", [...notCharged(), { sid: p.sid, total: p.total, at: p.at, by: p.by || "", what: summaryOf(p.lines), card: "Card" }]); toast(`The ${money(p.total)} card was NOT charged.`, 6000); }
+        paintWaiting(); paintTroubles();
+      });
+      native.checkSale(p.sid, p.pi || "");
+    }
+  }
+  // Records a card sale found paid after the fact: once, under the cashier who rang it up.
+  function recordLate(p, e) {
+    if (queue().some((x) => x.sid === p.sid) || (getJ(LOGK()) || []).some((x) => x.sid === p.sid)) return;
+    const now = cashier; if (p.by) cashier = { name: p.by, role: "adult" };
+    record("card", { card: cardOf(p, e), at: p.at }, p.lines, p.sid);
+    cashier = now; paint();
+  }
+
   function connectReader(simulated = false) {
     if (!native) return;
     setJ("reg.simulated", !!simulated);
@@ -373,6 +462,11 @@
           el("span", { text: readerReady() ? `${reader.simulated ? "Simulated reader" : "Stripe Reader M2"}${reader.serial ? ` · ${reader.serial}` : ""}` : reader.status === "updating" ? "Keep the reader close and on. It can take a few minutes the first time." : busy ? "Turn the reader on (press its button until the lights move) and keep it near the tablet." : reader.message || "Turn the reader on, then Connect." }))));
       if (reader.status === "updating") rows.push(el("div", { class: "reg-progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round((reader.progress || 0) * 100)) }, el("i", { style: `width:${Math.round((reader.progress || 0) * 100)}%` })));
       if (!stripe.keySet) rows.push(el("p", { class: "reg-warn", text: "No Stripe key yet. Add it in Settings (menu, top right)." }));
+      if (readerReady() && reader.message) rows.push(el("p", { class: "reg-warn", text: reader.message }));
+      // Stripe's recommended updates (required ones install by themselves while connecting).
+      if (readerReady() && reader.update && native.updateReader) rows.push(
+        el("button", { type: "button", id: "reg-reader-update", class: "btn btn-go reg-wide", onclick: () => native.updateReader() }, icon("sync"), "Update reader"),
+        el("p", { class: "reg-hint", text: `Takes ${reader.update.time}. No cards until it's done, so pick a quiet time. Keep the reader on and near the tablet.` }));
       if (readerReady()) rows.push(el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => native.disconnect() }, icon("close"), "Disconnect reader"));
       else if (!busy) {
         rows.push(el("button", { type: "button", class: "btn btn-go reg-wide", disabled: !stripe.keySet, onclick: () => connectReader(false) }, icon("nfc"), "Connect reader"));
@@ -610,13 +704,13 @@
   function afterSheet(firstTime = false) {
     const { sale, card } = after;
     let head;
-    if (card) head = el("p", { class: "reg-vip-done" }, el("span", {}, icon("check_circle", "fill"), ` Approved · ${money(sale.total)} · ${cardText(card)}`));
+    if (card) head = el("p", { class: "reg-vip-done" }, el("span", {}, icon("check_circle", "fill"), ` ${card.offline ? "Card saved" : "Approved"} · ${money(sale.total)} · ${cardText(card)}`));
     else {
       const undoBtn = firstTime ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => { after = null; closeSheet(); undo(sale); } }, icon("undo"), "Undo") : null;
       if (undoBtn) setTimeout(() => undoBtn.remove(), UNDO_MS);
       head = el("p", { class: "reg-vip-done" }, el("span", { text: `${sandboxOn() ? "Sandbox cash sale (not recorded)" : "Cash sale recorded"} · ${money(sale.total)}` }), undoBtn);
     }
-    openSheet([sheetH(after.disposal ? "event" : "star", after.disposal && after.vip ? "Two quick things" : after.disposal ? "Tree pickup sign-up" : "VIP tree list"), head, ...afterBlocks()], "wide");
+    openSheet([sheetH(after.disposal ? "event" : "star", after.disposal && after.vip ? "Two quick things" : after.disposal ? "Tree pickup sign-up" : "VIP tree list"), head, ...afterBlocks(), card && !rcptQueue().some((x) => x.sid === sale.sid) ? receiptBtn(sale, card) : null], "wide");
   }
   const disposalBlock = () => el("div", { class: "reg-vip reg-disp", id: "reg-disp" },
     el("div", { class: "reg-vip-h" }, icon("event", "fill"), el("div", {}, el("strong", { text: "Sign them up for tree pickup" }),
@@ -747,9 +841,13 @@
   }
   // reg.paying: { sid, total, lines, pi? } from the tap on Card until it's recorded or canceled.
   function charge(again = null) {
+    // An earlier card is still unsettled (the app closed partway): that one first. Its record must
+    // not be replaced, and this could be the same customer, who'd pay twice.
+    const old = getJ("reg.paying");
+    if (old?.sid && old.sid !== again?.sid) return cardUnsure(`An earlier card payment (${money(old.total)}) is still being checked.`, old);
     const lines = again?.lines || cart.map(wire);
     const t = lines.reduce((a, x) => a + x.each * x.qty, 0);
-    const pay = again || { sid: newSid(), total: t, lines, at: new Date().toISOString() };
+    const pay = again || { sid: newSid(), total: t, lines, at: new Date().toISOString(), by: cashier?.name || "" };
     setJ("reg.paying", pay);
     sheetLock = true;
     const msg = el("p", { class: "reg-pay-msg", role: "status", "aria-live": "polite", text: "Getting the reader ready…" });
@@ -757,12 +855,13 @@
     const cancelBtn = el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => { cancelBtn.disabled = true; msg.textContent = "Canceling…"; native.cancel(); } }, "Cancel");
     openSheet([sheetH("credit_card", "Card"), el("div", { class: "reg-pay" }, art, el("strong", { class: "reg-pay-amt", text: money(t) }), msg), cancelBtn], "pay");
     payHandler = (e) => {
-      if (e.type === "intent") { setJ("reg.paying", { ...pay, pi: e.pi }); pay.pi = e.pi; return; }
+      if (e.type === "intent") { pay.pi = e.pi; setJ("reg.paying", pay); return; }
       if (e.type === "prompt") { msg.textContent = e.text; art.className = "reg-pay-art"; art.replaceChildren(icon("credit_card")); return; }
       if (e.type !== "payment") return;
       payHandler = null;
       if (e.status === "succeeded") return cardDone(pay, e);
       if (e.status === "canceled") { setJ("reg.paying", null); closeSheet(); toast("Card canceled. Nothing was charged."); return; }
+      if (e.unsure) { pay.pi = e.pi || pay.pi; setJ("reg.paying", pay); return cardUnsure(e.error, pay); }
       cardTrouble(e.error || "The card didn't go through.", pay);
     };
     native.charge(pay.sid, t, summaryOf(lines));
@@ -778,35 +877,104 @@
       ghost("Cancel the card payment", () => { giveUp(); closeSheet(); }),
     ], "pay");
   }
+  // Nobody knows yet if the card was charged. Never offers another try or cash: that could take
+  // the money twice.
+  function cardUnsure(text, pay) {
+    sheetLock = true;
+    const again = el("button", { type: "button", id: "reg-unsure-check", class: "btn btn-go reg-wide", onclick: () => {
+      again.disabled = true; again.lastChild.textContent = "Asking Stripe…";
+      checks.set(pay.sid, (e) => {
+        if (e.error) return cardUnsure("Still no answer from Stripe. Check the Wi-Fi.", pay);
+        if (e.paid) return cardDone(pay, e);
+        cardTrouble("Stripe says the card was not charged.", pay);
+      });
+      native.checkSale(pay.sid, pay.pi || "");
+    } }, icon("refresh"), el("span", { text: "Check again" }));
+    openSheet([
+      sheetH("help", "Not sure yet"),
+      el("p", { class: "reg-warn big", text }),
+      el("p", { class: "reg-hint", text: "Don't run the card again or take cash for it yet: they could pay twice." }),
+      again,
+      el("button", { type: "button", id: "reg-unsure-aside", class: "btn btn-ghost reg-wide", onclick: () => {
+        setJ("reg.unsure", [...unsure().filter((x) => x.sid !== pay.sid), pay]); setJ("reg.paying", null);
+        clearPaid(pay); closeSheet(); paint(); toast("Set aside. The tablet keeps checking and records the sale if the card was charged.", 7000);
+      } }, icon("schedule"), "Set it aside, help the next customer"),
+    ], "pay");
+  }
+  // The sale on the register is the one this card was for: take it off.
+  const clearPaid = (pay) => { if (cart.length && JSON.stringify(cart.map(wire)) === JSON.stringify(pay.lines)) { cart = []; saveCart(); } };
   const cardText = (c) => `${c.brand ? c.brand[0].toUpperCase() + c.brand.slice(1) : "Card"}${c.last4 ? ` ending ${c.last4}` : ""}`;
+  const cardOf = (pay, e) => ({ pi: e.pi || pay.pi || "", brand: e.brand || "", last4: e.last4 || "", ...(e.offline ? { offline: true } : {}), ...(stripe.mode === "test" ? { test: true } : {}) });
   function cardDone(pay, e) {
-    const card = { pi: e.pi || pay.pi, brand: e.brand || "", last4: e.last4 || "", ...(stripe.mode === "test" ? { test: true } : {}) };
+    const card = cardOf(pay, e);
     const sale = record("card", { card }, pay.lines, pay.sid);
-    if (cart.length && JSON.stringify(cart.map(wire)) === JSON.stringify(pay.lines)) { cart = []; saveCart(); }
+    clearPaid(pay);
     setJ("reg.paying", null);
     buzz([15, 60, 15]);
     const more = startAfter(sale, card);
-    openSheet([sheetH("check_circle", "Approved"), el("div", { class: "reg-pay" }, el("div", { class: "reg-pay-art ok" }, icon("check_circle", "fill")), el("strong", { class: "reg-pay-amt", text: money(sale.total) }), el("p", { class: "reg-pay-msg", text: `${cardText(card)}. ${sandboxOn() ? "Sandbox: not recorded." : "Sale recorded."} Hand back the card.` })),
-      ...(more ? afterBlocks() : [el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, icon("add"), "Next sale")])], more ? "pay wide" : "pay");
+    openSheet([sheetH("check_circle", card.offline ? "Card saved" : "Approved"), el("div", { class: "reg-pay" }, el("div", { class: "reg-pay-art ok" }, icon("check_circle", "fill")), el("strong", { class: "reg-pay-amt", text: money(sale.total) }), el("p", { class: "reg-pay-msg", text: `${cardText(card)}. ${card.offline ? "No Wi-Fi: saved here and charged when it's back. " : ""}${sandboxOn() ? "Sandbox: not recorded." : "Sale recorded."} Hand back the card.` })),
+      ...(more ? afterBlocks() : []), receiptBtn(sale, card),
+      ...(more ? [] : [el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, icon("add"), "Next sale")])], more ? "pay wide" : "pay");
     paint();
     // Closes by itself for the next customer, except while a question is up.
-    if (!more) setTimeout(() => { if (dlg.open && $("#reg-sheet-h")?.textContent.includes("Approved")) closeSheet(); }, 4000);
+    // Long enough to ask about a receipt.
+    const shown = $("#reg-sheet-h");
+    if (!more) setTimeout(() => { if (dlg.open && $("#reg-sheet-h") === shown) closeSheet(); }, 10000);
   }
-  // The app closed during a card payment: Stripe says what happened.
+
+  // ---------- emailed receipts (cards only: Stripe writes and sends them) ----------
+  const rcptQueue = () => (Array.isArray(getJ("reg.rcptq")) ? getJ("reg.rcptq") : []);
+  const receiptBtn = (sale, card) => (native?.emailReceipt ? el("button", { type: "button", class: "btn btn-ghost reg-wide reg-receipt", onclick: () => receiptSheet(sale, card) }, icon("mail"), "Email a receipt") : null);
+  function receiptSheet(sale, card) {
+    const mail = el("input", { type: "email", id: "reg-receipt-mail", inputmode: "email", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: "name@example.com" });
+    const err = el("p", { class: "reg-warn", role: "alert", hidden: true });
+    const back = () => (after ? afterSheet() : closeSheet());
+    openSheet([sheetH("mail", "Email a receipt"),
+      el("p", { class: "reg-hint", text: `${money(sale.total)} · ${cardText(card)}. The address is only used for this receipt.` }),
+      el("label", { class: "field" }, el("span", { text: "Customer's email" }), mail), err,
+      el("button", { type: "button", id: "reg-receipt-send", class: "btn btn-go reg-wide", onclick: () => {
+        const to = mail.value.trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) { err.textContent = "That email doesn't look right."; err.hidden = false; mail.focus(); return; }
+        setJ("reg.rcptq", [...rcptQueue().filter((x) => x.sid !== sale.sid), { sid: sale.sid, pi: card.pi || "", email: to, mode: rcptMode() }]);
+        back();
+        toast(sandboxOn() || stripe.mode === "test" ? "Test mode: Stripe doesn't email test receipts." : card.offline ? "The receipt goes out once the card is charged." : "Sending the receipt.");
+        sendReceipts();
+      } }, icon("send"), "Send the receipt"),
+      ghost("No receipt", back)], "pad");
+    setTimeout(() => mail.focus(), 50);
+  }
+  // One at a time per sale. The address is deleted as soon as Stripe has it, or can't use it.
+  // Only under the Stripe key the card was taken with: another account doesn't know the payment.
+  const rcptMode = () => `${sandboxOn() ? "sandbox" : "main"} ${stripe.mode || ""}`;
+  const rcptSending = new Map(); // sale id -> the address Stripe is being given right now
+  function sendReceipts() {
+    if (!native?.emailReceipt) return;
+    for (const x of rcptQueue()) {
+      if (rcptSending.has(x.sid) || x.mode !== rcptMode()) continue;
+      rcptSending.set(x.sid, x.email);
+      native.emailReceipt(x.sid, x.pi, x.email);
+    }
+  }
+  function onReceipt(e) {
+    const to = rcptSending.get(e.sid); rcptSending.delete(e.sid);
+    if (!e.ok && !e.bad) return; // no internet, or the card isn't charged yet: tried again later
+    // A second address typed while the first was being sent stays, and goes next.
+    setJ("reg.rcptq", rcptQueue().filter((x) => x.sid !== e.sid || x.email !== to));
+    if (rcptQueue().some((x) => x.sid === e.sid)) setTimeout(sendReceipts, 0);
+    if (e.bad) toast(`The receipt couldn't be sent: ${e.error || "Stripe refused the address."}`, 6000);
+  }
+  // The app closed during a card payment: Stripe (or the tablet, for a saved card) says what happened.
   function resumePaying() {
     const p = getJ("reg.paying");
-    if (!p?.pi || !native) return;
-    checkHandler = (e) => {
-      if (e.pi !== p.pi) return;
-      checkHandler = null;
-      if (e.error) return; // no internet: asked again on the next open
-      if (e.paid) {
-        if (!queue().some((x) => x.sid === p.sid) && !(getJ(LOGK()) || []).some((x) => x.sid === p.sid)) record("card", { card: { pi: p.pi, brand: e.brand || "", last4: e.last4 || "" } }, p.lines, p.sid);
-        toast(`A card payment from before went through (${money(p.total)}). It's recorded.`, 6000);
-      }
+    if (!p?.sid || !native || payHandler || sheetLock || checks.has(p.sid)) return;
+    checks.set(p.sid, (e) => {
+      if (e.error || payHandler || getJ("reg.paying")?.sid !== p.sid) return; // no answer yet: asked again in a minute
       setJ("reg.paying", null);
-    };
-    native.check(p.pi);
+      if (!e.paid) return;
+      recordLate(p, e); clearPaid(p); paint();
+      toast(`A card payment from before went through (${money(p.total)}). It's recorded.`, 6000);
+    });
+    native.checkSale(p.sid, p.pi || "");
   }
   function manualCardSheet() {
     const t = total();
@@ -830,8 +998,10 @@
       sheetH("receipt_long", sandboxOn() ? "Today in the sandbox" : "Today on this tablet"),
       el("div", { class: "reg-stats" }, stat("Total", money(sum(() => true)), `${rows.length} sale${rows.length === 1 ? "" : "s"}`), stat("Trees", String(rows.reduce((a, x) => a + (x.trees || 0), 0))), stat("Cash", money(sum((x) => x.pay === "cash"))), stat("Card", money(sum((x) => x.pay === "card")))),
       rows.length ? el("ul", { class: "reg-slist" }, rows.map((s) => el("li", { class: "reg-srow" },
-        el("div", { class: "reg-srow-t" }, el("strong", { text: `${money(s.total)} ${s.pay}` }), el("span", { text: [timeOf(s.at), s.by, s.card ? `${cardText(s.card)}${s.card.test ? " (test)" : ""}` : ""].filter(Boolean).join(" · ") })),
-        el("p", { class: "reg-srow-w", text: s.what })))) : el("p", { class: "reg-hint", text: "No sales on this tablet today." }),
+        el("div", { class: "reg-srow-t" }, el("strong", { text: `${money(s.total)} ${s.pay}` }), el("span", { text: [timeOf(s.at), s.by, s.card ? `${cardText(s.card)}${s.card.test ? " (test)" : ""}` : "", ({ stored: "waiting for Wi-Fi", declined: "DECLINED later" })[offRow(s.sid)?.status] || ""].filter(Boolean).join(" · ") })),
+        el("p", { class: "reg-srow-w", text: s.what }),
+        // Asked for after the sheet closed. Not for a card run by hand: this app has no payment to name.
+        s.card?.pi || s.card?.offline ? receiptBtn(s, s.card) : null))) : el("p", { class: "reg-hint", text: "No sales on this tablet today." }),
       sandboxOn() ? el("p", { class: "reg-hint", text: "Sandbox sales stay on this tablet. None of them are in the tree lot app's Sales." })
         : el("p", { class: "reg-hint", text: "The full record is the tree lot app's Sales (leaders). A mistake is voided there; a card is refunded in the Stripe Dashboard > Payments." }),
       sandboxOn() && rows.length ? el("button", { type: "button", class: "btn btn-ghost reg-wide", onclick: () => { setJ("reg.sbx.log", null); setJ("reg.sbx.vip", null); setJ("reg.sbx.last", null); last = null; closeSheet(); paint(); toast("Sandbox sales cleared."); } }, icon("delete"), "Clear the sandbox sales") : null,
@@ -861,6 +1031,29 @@
     if (!stripe.pinSet) return settingsSheet("");
     pinPad("Settings PIN", "Type the tablet's settings PIN.", (p) => { if (!native.checkPin(p)) return "Wrong PIN."; settingsSheet(p); return ""; });
   }
+  // Cards with no Wi-Fi: off, or on with two dollar limits. Its own Save, so it can say what Stripe said.
+  function offlineCard(pin) {
+    if (!native?.saveOffline || !stripe.pinSet) return null;
+    const amt = (id, cents, eg) => el("input", { type: "text", id, inputmode: "numeric", maxlength: "5", autocomplete: "off", placeholder: `Example: ${eg}`, value: cents ? String(cents / 100) : "" });
+    const cap = amt("reg-off-cap", offline.cap, 200), tot = amt("reg-off-total", offline.total, 1000);
+    const note = el("p", { role: "status", hidden: true });
+    const say = (t) => { note.className = "reg-warn"; note.textContent = t; note.hidden = false; note.scrollIntoView({ block: "nearest" }); };
+    const save = (on) => {
+      const n = (i) => Number(i.value.replace(/[$,\s]/g, "")) || 0;
+      if (on && ![cap, tot].every((i) => Number.isInteger(n(i)) && n(i) > 0)) { say("Type both limits in whole dollars."); return; }
+      const r = fromApp(() => native.saveOffline(pin, on, n(cap), n(tot)), { ok: false, error: "The app didn't answer." });
+      if (r.ok) offline = fromApp(() => native.offline(), {});
+      if (r.ok && !r.warn) { closeSheet(); toast(r.message, 7000); return; }
+      say(r.warn || r.error);
+    };
+    return el("div", { id: "reg-off", class: `reg-sbx-card${offline.on ? " on" : ""}` },
+      el("div", { class: "reg-sbx-h" }, icon("signal_cellular_off"), el("div", {}, el("strong", { text: `Cards without Wi-Fi: ${offline.on ? "on" : "off"}` }),
+        el("span", { text: "The tablet saves the card and charges it when the Wi-Fi is back. If the bank declines it then, the troop loses that sale. The limits cap how much that could be." }))),
+      el("label", { class: "field" }, el("span", { text: "Most for one sale ($)" }), cap),
+      el("label", { class: "field" }, el("span", { text: "Most waiting on the tablet at once ($)" }), tot), note,
+      el("button", { type: "button", id: "reg-off-save", class: "btn btn-ghost reg-wide", onclick: () => save(true) }, icon("check"), offline.on ? "Save the limits" : "Turn on with these limits"),
+      offline.on ? el("button", { type: "button", id: "reg-off-off", class: "btn btn-ghost reg-wide", onclick: () => save(false) }, icon("block"), "Turn off") : null);
+  }
   function settingsSheet(pin) {
     stripe = appStatus();
     const key = el("input", { type: "password", id: "reg-key", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: stripe.keySet ? "Saved. Paste a new key to replace it" : "rk_live_… or sk_test_…" });
@@ -869,9 +1062,9 @@
     const testKey = el("input", { type: "password", id: "reg-testkey", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: stripe.testKeyBuiltIn ? "Built into the app. Nothing to type" : stripe.testKeySet ? "Saved. Paste a new one to replace it" : "rk_test_… or sk_test_…" });
     const sbx = sandboxOn();
     // Sandbox can't change mid sale: a sale or a card in flight belongs to the mode it started in.
-    const busy = cart.length || getJ("reg.paying");
+    const busy = cart.length || getJ("reg.paying") || unsure().length;
     const flip = () => {
-      if (busy) { err.textContent = "Finish or clear the sale on the register first."; err.hidden = false; return; }
+      if (busy) { err.textContent = unsure().length ? "A card payment set aside is still being checked with Stripe. Connect to the Wi-Fi and give it a minute." : "Finish or clear the sale on the register first."; err.hidden = false; return; }
       if (sbx && native && !stripe.mainMode) { err.textContent = "This tablet stays in the sandbox until a leader saves its own Stripe key above."; err.hidden = false; return; }
       if (native) {
         reconnectAfter = true;
@@ -897,6 +1090,7 @@
         if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
         stripe = appStatus(); closeSheet(); toast(r.message);
       } }, icon("lock_open"), "Turn the app PIN off") : null,
+      offlineCard(pin),
       kioskCard(pin, err),
       el("div", { class: `reg-sbx-card${sbx ? " on" : ""}` },
         el("div", { class: "reg-sbx-h" }, icon("bolt"), el("div", {}, el("strong", { text: `Sandbox ${sbx ? "is on" : "is off"}` }),
@@ -906,6 +1100,8 @@
         stripe.pinSet || !native ? el("button", { type: "button", id: "reg-sbx-flip", class: `btn ${sbx ? "btn-go" : "btn-ghost"} reg-wide`, onclick: flip }, icon("bolt"), sbx ? "Turn sandbox off" : "Turn sandbox on") : el("p", { class: "reg-hint", text: "Save a settings PIN first." })),
       err,
       el("button", { type: "button", class: "btn btn-go reg-wide", onclick: () => {
+        // An unsettled card can only be looked up with the key it was taken under.
+        if ((key.value.trim() || testKey.value.trim()) && (getJ("reg.paying") || unsure().length)) { err.textContent = "A card payment is still being checked with Stripe. Connect to the Wi-Fi, give it a minute, then change the key."; err.hidden = false; return; }
         const r = fromApp(() => native.saveSettings(pin, key.value.trim(), newPin.value.trim()), { ok: false, error: "The app didn't answer." });
         if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
         if (appPin.value.trim()) {
@@ -928,7 +1124,7 @@
     openSheet([
       sheetH("more_vert", "399 Trees"),
       el("button", { type: "button", class: "reg-mrow", onclick: todaySheet }, icon("receipt_long"), el("span", { text: "Today on this tablet" })),
-      el("button", { type: "button", class: "reg-mrow", onclick: readerSheet }, icon("nfc"), el("span", { text: "Card reader" })),
+      el("button", { type: "button", class: "reg-mrow", onclick: readerSheet }, icon("nfc"), el("span", { text: reader.update ? "Card reader: update ready" : "Card reader" })),
       el("button", { type: "button", class: "reg-mrow", onclick: () => cashierSheet() }, icon("person"), el("span", { text: "Change cashier" })),
       el("button", { type: "button", class: "reg-mrow", onclick: () => { closeSheet(); loadItems(); loadOnLot(); flush(); toast("Prices and names refreshed"); } }, icon("refresh"), el("span", { text: "Refresh prices and names" })),
       native?.checkUpdate ? el("button", { type: "button", class: "reg-mrow", onclick: () => { if (!update?.available) { update = null; checkUpdate(); } updateSheet(); } }, icon("sync"), el("span", { text: update?.available ? `Update to ${update.version}` : "Check for updates" })) : null,
@@ -947,9 +1143,10 @@
         row("star", "VIP list", "A tree 10 ft or taller asks if they want to join the VIP list. Show the QR code or type their details."),
         row("touch_app", "Everything else", "Tap to add one. Press and hold to take one off."),
         row("credit_card", "Card", "Tap Card. The customer taps, inserts or swipes on the reader. The sale records itself when the card is approved."),
+        row("mail", "Receipt", "After a card sale, tap Email a receipt. For an earlier sale, it's in menu > Today on this tablet."),
         row("payments", "Cash", "Pick what they handed you. It shows the change. Then Done."),
         row("nfc", "Reader", "The chip at the top says if the reader is ready. Charge it every night."),
-        row("signal_cellular_off", "No internet", "Cash sales wait on the tablet and send on their own. Cards need the Wi-Fi.")),
+        row("signal_cellular_off", "No internet", offline.on ? `Cash works as always. A card up to ${money(offline.cap)} works too: tap or insert, no swiping. It's charged when the Wi-Fi is back, so keep the tablet on.` : "Cash sales wait on the tablet and send on their own. Cards need the Wi-Fi.")),
       el("button", { type: "button", class: "btn btn-go reg-wide", onclick: closeSheet }, "Got it")]);
   }
 
@@ -1040,6 +1237,7 @@
     const catalog = el("section", { class: "reg-catalog", "aria-label": "Items" },
       sandboxOn() ? el("p", { id: "reg-sbx-bar", class: "reg-sbx-bar", role: "status" }, icon("bolt"), el("span", { text: "Sandbox: sales, cards and VIPs stay on this tablet. Nothing goes to this season's records." })) : null,
       setupNote,
+      el("button", { type: "button", id: "reg-trouble", class: "reg-trouble", hidden: true, onclick: troubleSheet }, icon("error"), el("span", {})),
       el("div", { class: "reg-trees" }, TREES.map((t) => el("button", { type: "button", class: `reg-tree reg-tree-${t.toLowerCase()}`, onclick: () => priceSheet(t, true) },
         icon("park", "fill"), el("span", { text: t }),
         // Each of this kind's SKUs as a tag swatch, so the cashier sees every size is covered.
@@ -1080,7 +1278,7 @@
     document.body.classList.toggle("reg-sbx", sandboxOn());
     root.replaceChildren(top, el("main", { class: "reg-main" }, catalog, ticket));
     for (const [q, y] of keep) { const n = $(q); if (n && y) n.scrollTop = y; }
-    paintReader();
+    paintReader(); paintTroubles();
     if (linesSheetOpen) { if (cart.length) linesSheet(); else closeSheet(); }
   }
   const linesList = () => el("ul", { class: "reg-lines" }, cart.map((x, i) => el("li", { class: "reg-line" },
@@ -1118,6 +1316,9 @@
   flush();
   sendVips();
   resumePaying();
+  setInterval(resumePaying, 60e3);
+  settleUnsure();
+  sendReceipts();
   if (native && stripe.keySet) connectReader(!!getJ("reg.simulated"));
   setInterval(loadOnLot, 2 * 60e3);
   setInterval(loadItems, 30 * 60e3);

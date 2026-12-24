@@ -1,5 +1,7 @@
 // Author: Matt Riordan, Troop 399, Evansville, IN. Dec 6, 2026.
 // Copyright (c) 2026 Matt Riordan, Troop 399, Evansville, IN. All rights reserved.
+// Updates:
+//   Dec 24, 2026: cards with no Wi-Fi, payments nobody is sure about, emailed receipts, reader updates.
 // Browser tests for the register screen (app/src/main/assets), Dec 6, 2026. The page runs the
 // way the app runs it: served at <site>/_register/ with the site's API beside it. The site is
 // the tree lot app's own test server (its harness, in the "399 Tree Lot App" folder next to
@@ -18,7 +20,7 @@ const TREELOT = resolve(process.env.TREELOT_APP || join(HERE, "../../399 Tree Lo
 const OUT = join(HERE, "output/");
 const { chromium } = await import(pathToFileURL(join(TREELOT, "node_modules/playwright/index.mjs")).href);
 const { startServer } = await import(pathToFileURL(join(TREELOT, "tests/harness/server.mjs")).href);
-const { setTestEnv } = await import(pathToFileURL(join(TREELOT, "tests/harness/env.mjs")).href);
+const { setTestEnv, TEST_PIN } = await import(pathToFileURL(join(TREELOT, "tests/harness/env.mjs")).href);
 const TYPES = { ".svg": "image/svg+xml", ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".woff2": "font/woff2" };
 const LAND = { viewport: { width: 960, height: 600 }, deviceScaleFactor: 1.33, isMobile: true, hasTouch: true };
 const PORT = { viewport: { width: 600, height: 960 }, deviceScaleFactor: 1.33, isMobile: true, hasTouch: true };
@@ -39,6 +41,8 @@ const BRIDGE = ({ keySet }) => {
   const st = JSON.parse(localStorage.getItem("fake.app") || "null") || { keySet, mode: keySet ? "test" : "", pinSet: keySet, pin: keySet ? "2468" : "", sandbox: false, testKeySet: false };
   const save = () => localStorage.setItem("fake.app", JSON.stringify(st));
   window.__app = { calls: [] };
+  const off = () => JSON.parse(localStorage.getItem("fake.off") || "null") || { on: false, cap: 0, total: 0, count: 0, cents: 0, online: true, rows: [] };
+  const saveOff = (o) => { localStorage.setItem("fake.off", JSON.stringify(o)); send({ type: "offline", ...o, error: "" }); };
   window.RegisterApp = {
     // Sandbox (StripeApi.kt): the test key is the one in use while it's on.
     status: () => JSON.stringify({ ...(st.sandbox ? { keySet: st.testKeySet, mode: st.testKeySet ? "test" : "", pinSet: st.pinSet, sandbox: true, testKeySet: st.testKeySet, mainMode: st.mode }
@@ -69,9 +73,27 @@ const BRIDGE = ({ keySet }) => {
     // Self update (Updater.kt): fake.update in localStorage says a newer release exists.
     checkUpdate: () => { const v = localStorage.getItem("fake.update"); send({ type: "update", status: "checked", available: !!v, version: v || "1.0.test", current: "1.0.test", code: 99, ready: localStorage.getItem("fake.ready") === "1", url: "https://github.com/mattar12/399-register/releases/download/v1.0.99/399-Register-1.0.99.apk" }); },
     installUpdate: (url) => { window.__app.calls.push(["installUpdate", url]); const silent = !!JSON.parse(localStorage.getItem("fake.kiosk") || "{}").owner; send({ type: "update", status: "downloading", progress: 0.5 }); setTimeout(() => send({ type: "update", status: "installing", silent }), 60); },
-    check: (pi) => { const paid = (JSON.parse(localStorage.getItem("fake.paid") || "[]")).includes(pi); send({ type: "check", pi, paid, amount: 0, brand: "visa", last4: "4242", status: paid ? "succeeded" : "requires_payment_method" }); },
+    // What became of a sale's card (ReaderBridge.kt checkSale). fake.noanswer: Stripe can't be reached.
+    checkSale: (sid, pi) => {
+      window.__app.calls.push(["checkSale", sid, pi]);
+      if (localStorage.getItem("fake.noanswer")) return send({ type: "check", sid, pi, error: "No internet" });
+      const row = off().rows.find((x) => x.sid === sid);
+      if (row) return send({ type: "check", ...row, paid: true, offline: true });
+      const paid = (JSON.parse(localStorage.getItem("fake.paid") || "[]")).includes(pi);
+      send({ type: "check", sid, pi, paid, amount: 0, brand: "visa", last4: "4242", status: paid ? "succeeded" : "canceled" });
+    },
+    // Cards with no Wi-Fi (OfflineLog.kt): fake.off = the state the app keeps.
+    offline: () => JSON.stringify(off()),
+    saveOffline: (pin, on, cap, total) => { if (pin !== st.pin) return JSON.stringify({ ok: false, error: "Wrong settings PIN." }); if (on && total < cap) return JSON.stringify({ ok: false, error: "The limit for all of them together can't be less than the limit for one sale." }); window.__app.calls.push(["saveOffline", on, cap, total]); saveOff({ ...off(), on, ...(on ? { cap: cap * 100, total: total * 100 } : {}) }); return JSON.stringify({ ok: true, message: on ? "On." : "Off.", warn: localStorage.getItem("fake.offwarn") || "" }); },
+    // fake.rcpt: how Stripe answers a receipt ("ok" by default, "wait", "bad").
+    emailReceipt: (sid, pi, email) => { window.__app.calls.push(["emailReceipt", sid, pi, email]); const a = localStorage.getItem("fake.rcpt") || "ok"; if (a === "silent") return; send({ type: "receipt", sid, [a]: true, error: a === "bad" ? "Invalid email" : "" }); },
+    updateReader: () => { window.__app.calls.push(["updateReader"]); send({ type: "reader", status: "updating", progress: 0.4, message: "Updating the reader" }); window.__readerDone = () => send({ type: "reader", status: "connected", battery: 0.8, serial: "STRM26138003393", message: "The reader is updated." }); },
   };
   window.__approve = () => send({ type: "payment", status: "succeeded", pi: window.__app.pi, brand: "mastercard", last4: "5100", paid: true });
+  // The SDK saved the card; later the Wi-Fi is back and Stripe charged it or the bank said no.
+  window.__saveCard = (sid, cents) => { const o = off(); saveOff({ ...o, online: false, count: o.count + 1, cents: o.cents + cents, rows: [...o.rows, { sid, cents, at: Date.now(), brand: "visa", last4: "4242", status: "stored", pi: "" }] }); send({ type: "payment", status: "succeeded", offline: true, pi: "", brand: "visa", last4: "4242" }); };
+  window.__forward = (status) => { const o = off(); saveOff({ ...o, online: true, count: 0, cents: 0, rows: o.rows.map((x) => (x.status === "stored" ? { ...x, status, pi: "pi_late", error: status === "declined" ? "Your card has insufficient funds." : "" } : x)) }); };
+  window.__unsure = () => send({ type: "payment", status: "failed", unsure: true, pi: window.__app.pi, error: "The answer from Stripe never arrived, so it's not known yet if the card was charged." });
   window.__decline = () => send({ type: "payment", status: "failed", error: "Your card was declined." });
 };
 
@@ -105,7 +127,7 @@ async function addTree(page, kind, dollars, tag = null) {
 }
 async function pickCashier(page, name) { await page.locator("#reg-cashier").click(); await page.locator(".reg-person", { hasText: name }).click(); }
 const leaderSales = async () => {
-  const r = await fetch(app.base + "/api/leader-unlock", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": "10.90.0.1", "x-device-id": "dev-reg-check-0001" }, body: JSON.stringify({ pin: "1225", name: "Check Leader" }) });
+  const r = await fetch(app.base + "/api/leader-unlock", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": "10.90.0.1", "x-device-id": "dev-reg-check-0001" }, body: JSON.stringify({ pin: TEST_PIN, name: "Check Leader" }) });
   return (await fetch(app.base + "/api/sales", { headers: { cookie: r.headers.get("set-cookie").split(";")[0], "x-test-ip": "10.90.0.1" } })).json();
 };
 async function layout(page, where, w) {
@@ -349,7 +371,7 @@ test("399 Trees: a paid sale with a 10 ft+ tree asks about the VIP list: QR code
   await page.locator("#reg-sheet button", { hasText: "Add to the VIP list" }).click();
   await page.waitForFunction(() => !JSON.parse(localStorage.getItem("reg.vipq") || "[]").length);
   // On the site's VIP list, added by the cashier, with the tree they bought.
-  const r = await fetch(app.base + "/api/leader-unlock", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": "10.90.0.2", "x-device-id": "dev-reg-vip-0001" }, body: JSON.stringify({ pin: "1225", name: "Check Leader" }) });
+  const r = await fetch(app.base + "/api/leader-unlock", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": "10.90.0.2", "x-device-id": "dev-reg-vip-0001" }, body: JSON.stringify({ pin: TEST_PIN, name: "Check Leader" }) });
   // The site rebuilds its VIP list just after answering, so give it a moment (it failed once in a full run).
   let v = null;
   for (let i = 0; i < 20 && !v; i++) {
@@ -503,7 +525,7 @@ test("399 Trees: sandbox (behind the PIN) keeps sales and VIPs on the tablet; no
   const q = await page.evaluate(() => [JSON.parse(localStorage.getItem("reg.salesq") || "[]").length, JSON.parse(localStorage.getItem("reg.vipq") || "[]").length, JSON.parse(localStorage.getItem("reg.sbx.log") || "[]").length]);
   assert.deepEqual(q, [0, 0, 2], "nothing queued for the site; two sales in the sandbox log");
   assert.equal((await leaderSales()).sales.length, before, "the site has no new sale");
-  const r = await fetch(app.base + "/api/leader-unlock", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": "10.90.0.3", "x-device-id": "dev-reg-sbx-0001" }, body: JSON.stringify({ pin: "1225", name: "Check Leader" }) });
+  const r = await fetch(app.base + "/api/leader-unlock", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": "10.90.0.3", "x-device-id": "dev-reg-sbx-0001" }, body: JSON.stringify({ pin: TEST_PIN, name: "Check Leader" }) });
   const list = await (await fetch(app.base + "/api/vip", { headers: { cookie: r.headers.get("set-cookie").split(";")[0], "x-test-ip": "10.90.0.3", "x-device-id": "dev-reg-sbx-0001" } })).json();
   assert.ok(!(list.rows || []).some((x) => x.name === "Sandy Testcase"), "no VIP added on the site");
   // Today in the sandbox shows them; the real log doesn't.
@@ -558,7 +580,7 @@ test("399 Trees: a leader sets the app PIN; the app opens locked; a wrong PIN sa
   await page.locator(".reg-icon[aria-label='Menu']").click();
   await page.locator(".reg-mrow", { hasText: "Settings" }).click();
   for (const d of "2468") await page.locator("#reg-sheet .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
-  await page.locator("#reg-apppin").fill("1225");
+  await page.locator("#reg-apppin").fill("5937");
   await page.locator("#reg-sheet button", { hasText: "Save" }).click();
   await page.locator(".reg-item").first().click();
   await page.reload(); await page.waitForSelector("#reg-lock");
@@ -570,7 +592,7 @@ test("399 Trees: a leader sets the app PIN; the app opens locked; a wrong PIN sa
   // Back doesn't get around it.
   assert.equal(await page.evaluate(() => window.__regBack()), true);
   assert.equal(await page.locator("#reg-lock").count(), 1);
-  for (const d of "1225") await lockKey(d);
+  for (const d of "5937") await lockKey(d);
   await page.waitForFunction(() => !document.querySelector("#reg-lock"));
   assert.equal(await page.locator(".reg-line, #reg-sum").first().count(), 1);
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("reg.cart")).length), 1, "the sale stayed");
@@ -581,13 +603,13 @@ test("399 Trees: a leader sets the app PIN; the app opens locked; a wrong PIN sa
 test("399 Trees: the lock fits at 600 and 375, and five wrong tries wait", async () => {
   for (const [size, w, name] of [[PORT, 600, "600"], [PHONE, 375, "375"]]) {
     const { ctx, page, errors } = await tablet(size);
-    await page.evaluate(() => { const a = JSON.parse(localStorage.getItem("fake.app") || "null") || { keySet: true, mode: "test", pinSet: true, pin: "2468" }; a.appPin = "1225"; localStorage.setItem("fake.app", JSON.stringify(a)); });
+    await page.evaluate(() => { const a = JSON.parse(localStorage.getItem("fake.app") || "null") || { keySet: true, mode: "test", pinSet: true, pin: "2468" }; a.appPin = "5937"; localStorage.setItem("fake.app", JSON.stringify(a)); });
     await page.reload(); await page.waitForSelector("#reg-lock");
     await layout(page, `lock ${name}`, w);
     await page.screenshot({ animations: "disabled", path: `${OUT}22-lock-${name}.png` });
     for (let i = 0; i < 5; i++) for (const d of "9999") await page.locator("#reg-lock .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
     assert.match(await page.locator("#reg-lock .reg-warn").textContent(), /Wait 30 seconds/);
-    for (const d of "1225") await page.locator("#reg-lock .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
+    for (const d of "5937") await page.locator("#reg-lock .reg-key", { hasText: new RegExp(`^${d}$`) }).click();
     assert.equal(await page.locator("#reg-lock").count(), 1, "still locked while waiting, even with the right PIN");
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -838,4 +860,271 @@ test("399 Trees Kiosk: the kiosk card fits at 600 and 375", async () => {
     assert.deepEqual(errors, []);
     await ctx.close();
   }
+});
+
+// ---------- Dec 24, 2026: cards with no Wi-Fi, "not sure", receipts, reader updates ----------
+const openSettings = async (page) => {
+  await page.locator(".reg-icon[aria-label='Menu']").click(); await page.locator(".reg-mrow", { hasText: "Settings" }).click();
+  for (const d of "2468") await key(page, d);
+  await page.waitForSelector("#reg-key");
+};
+const callsTo = (page, name) => page.evaluate((n) => window.__app.calls.filter((c) => c[0] === n), name);
+// A clocked-in cashier, a tree on the register, and the card prompt up. Returns the sale id.
+async function cardUp(page, name, dollars) {
+  await addTree(page, "Fraser", dollars);
+  if (!(await page.locator("#reg-cashier").textContent()).includes(name)) await pickCashier(page, name);
+  await page.waitForFunction(() => document.querySelector("#reg-reader")?.textContent.includes("Reader ready"));
+  const n = (await callsTo(page, "charge")).length;
+  await page.locator(".reg-card").click();
+  await page.waitForFunction((k) => window.__app.calls.filter((c) => c[0] === "charge").length > k, n);
+  await page.waitForSelector(".reg-pay-msg:has-text('Tap')");
+  return (await callsTo(page, "charge")).at(-1)[1];
+}
+async function withCashier(size, name) {
+  const t = await tablet(size);
+  await clockIn(t.page.request, name, "adult");
+  await t.page.reload(); await t.page.waitForSelector(".reg-item");
+  return t;
+}
+const recorded = async (total) => (await leaderSales()).sales.filter((x) => x.total === total).length;
+const sent = (page) => page.waitForFunction(() => !(JSON.parse(localStorage.getItem("reg.salesq") || "[]")).length);
+
+test("399 Trees: a leader sets the limits for cards without Wi-Fi; bad limits are refused; Stripe's own switch can need a hand; off again", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await openSettings(page);
+  assert.match(await page.locator("#reg-off").textContent(), /Cards without Wi-Fi: off.*the troop loses that sale/);
+  await page.locator("#reg-off-save").click();
+  assert.match(await page.locator("#reg-off .reg-warn").textContent(), /Type both limits/);
+  await page.fill("#reg-off-cap", "500"); await page.fill("#reg-off-total", "200"); await page.locator("#reg-off-save").click();
+  assert.match(await page.locator("#reg-off .reg-warn").textContent(), /can't be less than/);
+  assert.deepEqual(await callsTo(page, "saveOffline"), [], "nothing saved yet");
+  await page.evaluate(() => localStorage.setItem("fake.offwarn", "Turn it on yourself: Stripe Dashboard > Terminal > Locations"));
+  await page.fill("#reg-off-cap", "$300"); await page.fill("#reg-off-total", "1,200"); await page.locator("#reg-off-save").click();
+  assert.match(await page.locator("#reg-off .reg-warn").textContent(), /Turn it on yourself/, "what Stripe wouldn't do stays on screen");
+  assert.deepEqual(await callsTo(page, "saveOffline"), [["saveOffline", true, 300, 1200]]);
+  await page.evaluate(() => localStorage.removeItem("fake.offwarn"));
+  await page.locator("#reg-sheet button", { hasText: "Cancel" }).click();
+  await openSettings(page);
+  assert.match(await page.locator("#reg-off").textContent(), /Cards without Wi-Fi: on/);
+  await page.locator("#reg-off").scrollIntoViewIfNeeded();
+  await page.screenshot({ animations: "disabled", path: `${OUT}40-offline-settings-960.png` });
+  await page.locator("#reg-off-off").click();
+  assert.deepEqual((await callsTo(page, "saveOffline")).at(-1).slice(0, 2), ["saveOffline", false]);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: a card saved with no Wi-Fi is recorded once and shown as waiting; charged later it goes quiet", async () => {
+  const { ctx, page, errors } = await withCashier(LAND, "Ollie Offline");
+  const sid = await cardUp(page, "Ollie Offline", 93);
+  await page.evaluate((s) => window.__saveCard(s, 9300), sid);
+  await page.waitForSelector("#reg-sheet-h:has-text('Card saved')");
+  assert.match(await page.locator(".reg-pay-msg").textContent(), /Visa ending 4242\. No Wi-Fi: saved here and charged when it's back/);
+  await page.screenshot({ animations: "disabled", path: `${OUT}41-card-saved-960.png` });
+  await page.locator("#reg-sheet button", { hasText: "Next sale" }).click();
+  assert.match(await page.locator("#reg-waiting").textContent(), /1 card \(\$93\) saved on this tablet, charging when there's Wi-Fi/);
+  await layout(page, "a card waiting", 960);
+  await sent(page); assert.equal(await recorded(9300), 1);
+  await page.evaluate(() => window.__forward("paid"));
+  await page.waitForFunction(() => document.querySelector("#reg-waiting").hidden);
+  assert.equal(await page.locator("#reg-trouble").isVisible(), false);
+  assert.equal(await recorded(9300), 1, "still one sale");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: a saved card declined later stays up until a leader deals with it, at 960, 600 and 375", async () => {
+  for (const [size, w] of [[LAND, 960], [PORT, 600], [PHONE, 375]]) {
+    const { ctx, page, errors } = await withCashier(size, `Dee Declined ${w}`);
+    const sid = await cardUp(page, `Dee Declined ${w}`, 94);
+    await page.evaluate((s) => window.__saveCard(s, 9400), sid);
+    await page.locator("#reg-sheet button", { hasText: "Next sale" }).click();
+    await page.evaluate(() => window.__forward("declined"));
+    await page.waitForSelector("#reg-trouble:visible");
+    await layout(page, `declined later ${w}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}42-declined-${w}.png` });
+    await page.reload(); await page.waitForSelector("#reg-trouble:visible");
+    await page.locator("#reg-trouble").click();
+    const text = await page.locator("#reg-sheet .reg-srow").textContent();
+    for (const want of [/\$94/, /Dee Declined/, /Visa ending 4242/, /insufficient funds/, /Fraser 6–7 ft tree/]) assert.match(text, want);
+    await layout(page, `the declined sheet ${w}`, w);
+    const b = await page.locator("#reg-sheet button", { hasText: "A leader took care of it" }).boundingBox();
+    assert.ok(b.width > 250 && b.height < 80, "the button takes the row's width");
+    await page.screenshot({ animations: "disabled", path: `${OUT}43-declined-sheet-${w}.png` });
+    await page.locator("#reg-sheet button", { hasText: "A leader took care of it" }).click();
+    await page.waitForFunction(() => document.querySelector("#reg-trouble").hidden);
+    await page.reload(); await page.waitForSelector(".reg-item");
+    assert.equal(await page.locator("#reg-trouble").isVisible(), false, "handled stays handled");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+test("399 Trees: when nobody knows if the card was charged, there's no second try and no cash; Check again records it once", async () => {
+  const { ctx, page, errors } = await withCashier(LAND, "Una Unsure");
+  await cardUp(page, "Una Unsure", 96);
+  await page.evaluate(() => { localStorage.setItem("fake.noanswer", "1"); window.__unsure(); });
+  await page.waitForSelector("#reg-unsure-check");
+  assert.equal(await page.locator("#reg-sheet button", { hasText: /Try the card|cash/i }).count(), 0, "nothing that could take the money twice");
+  await page.evaluate(() => window.__regBack());
+  assert.equal(await page.locator("#reg-sheet[open]").count(), 1, "Back doesn't close it");
+  await layout(page, "not sure", 960);
+  await page.screenshot({ animations: "disabled", path: `${OUT}44-not-sure-960.png` });
+  await page.locator("#reg-unsure-check").click();
+  await page.waitForSelector("text=Still no answer from Stripe");
+  await page.evaluate(() => { localStorage.removeItem("fake.noanswer"); localStorage.setItem("fake.paid", JSON.stringify([window.__app.pi])); });
+  await page.locator("#reg-unsure-check").click();
+  await page.waitForSelector("#reg-sheet-h:has-text('Approved')");
+  await sent(page); assert.equal(await recorded(9600), 1);
+  assert.equal((await callsTo(page, "charge")).length, 1, "the card ran once");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: a payment set aside settles by itself: charged records the sale under its cashier, not charged asks for a leader", async () => {
+  const { ctx, page, errors } = await withCashier(LAND, "Sid Setaside");
+  for (const [dollars, paid] of [[97, true], [98, false]]) {
+    await cardUp(page, "Sid Setaside", dollars);
+    await page.evaluate(() => { localStorage.setItem("fake.noanswer", "1"); window.__unsure(); });
+    await page.locator("#reg-unsure-aside").click();
+    assert.equal(await page.evaluate(() => window.__reg.state.cart.length), 0, "the register is free for the next customer");
+    assert.match(await page.locator("#reg-waiting").textContent(), /1 card payment set aside/);
+    await page.waitForTimeout(200); await sent(page);
+    assert.equal(await recorded(dollars * 100), 0, "not recorded while it's unknown");
+    await page.evaluate((p) => { localStorage.removeItem("fake.noanswer"); localStorage.setItem("fake.paid", JSON.stringify(p ? [window.__app.pi] : [])); }, paid);
+    await page.reload(); await page.waitForSelector(".reg-item");
+    await page.waitForFunction(() => !JSON.parse(localStorage.getItem("reg.unsure") || "[]").length);
+    await sent(page);
+    assert.equal(await recorded(dollars * 100), paid ? 1 : 0);
+    assert.equal(await page.locator("#reg-trouble").isVisible(), !paid);
+  }
+  assert.equal((await leaderSales()).sales.find((x) => x.total === 9700).by, "Sid Setaside");
+  await page.locator("#reg-trouble").click();
+  assert.match(await page.locator("#reg-sheet .reg-srow").textContent(), /\$98.*never charged/);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: the app closing while a card is saved with no Wi-Fi still records the sale once", async () => {
+  const { ctx, page } = await withCashier(LAND, "Cleo Closed");
+  const sid = await cardUp(page, "Cleo Closed", 99);
+  // The SDK saved it, but the app died before the page heard.
+  await page.evaluate((s) => localStorage.setItem("fake.off", JSON.stringify({ on: true, cap: 30000, total: 100000, count: 1, cents: 9900, online: false, rows: [{ sid: s, cents: 9900, at: Date.now(), brand: "", last4: "", status: "stored", pi: "" }] })), sid);
+  await page.reload(); await page.waitForFunction(() => !localStorage.getItem("reg.paying"));
+  await sent(page); assert.equal(await recorded(9900), 1);
+  assert.equal(await page.evaluate(() => window.__reg.state.cart.length), 0, "it isn't left on the register to be charged again");
+  await ctx.close();
+});
+
+test("399 Trees: Email a receipt: a bad address is caught; it waits for internet; the address is gone once sent; fits at 375", async () => {
+  for (const [size, w] of [[LAND, 960], [PHONE, 375]]) {
+    const { ctx, page, errors } = await withCashier(size, `Remy Receipt ${w}`);
+    await page.evaluate(() => localStorage.setItem("fake.rcpt", "wait"));
+    await cardUp(page, `Remy Receipt ${w}`, 92);
+    await page.evaluate(() => window.__approve());
+    await layout(page, `approved with a receipt ${w}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}45-approved-receipt-${w}.png` });
+    await page.locator(".reg-receipt").click();
+    await page.fill("#reg-receipt-mail", "not an email"); await page.locator("#reg-receipt-send").click();
+    assert.match(await page.locator("#reg-sheet .reg-warn").textContent(), /doesn't look right/);
+    await layout(page, `the receipt form ${w}`, w);
+    await page.screenshot({ animations: "disabled", path: `${OUT}46-receipt-${w}.png` });
+    await page.fill("#reg-receipt-mail", "pat@example.com"); await page.locator("#reg-receipt-send").click();
+    await page.waitForFunction(() => window.__app.calls.some((c) => c[0] === "emailReceipt"));
+    const c = (await callsTo(page, "emailReceipt"))[0];
+    assert.match(c[2], /^pi_/); assert.equal(c[3], "pat@example.com");
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("reg.rcptq")).length), 1, "kept while there's no internet");
+    await page.evaluate(() => { localStorage.setItem("fake.rcpt", "ok"); dispatchEvent(new Event("online")); });
+    await page.waitForFunction(() => !JSON.parse(localStorage.getItem("reg.rcptq")).length);
+    assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("pat@example.com")), false, "the address isn't kept");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+test("399 Trees: with a VIP question up, a receipt can still be sent, and the question comes back; cash has no receipt button", async () => {
+  const { ctx, page, errors } = await withCashier(LAND, "Vera Viprcpt");
+  await cardUp(page, "Vera Viprcpt", 255);
+  await page.evaluate(() => window.__approve());
+  await page.waitForSelector("#reg-vip");
+  await page.screenshot({ animations: "disabled", path: `${OUT}47-approved-vip-receipt-960.png` });
+  await page.locator(".reg-receipt").click();
+  await page.fill("#reg-receipt-mail", "vera@example.com"); await page.locator("#reg-receipt-send").click();
+  await page.waitForSelector("#reg-vip");
+  assert.equal(await page.locator(".reg-receipt").count(), 0, "asked once");
+  await page.locator("#reg-vip button", { hasText: "No thanks" }).click();
+  await addTree(page, "Balsam", 55);
+  await page.locator(".reg-cash").click(); await page.locator(".reg-give").first().click(); await page.locator(".reg-done").click();
+  assert.equal(await page.locator(".reg-receipt").count(), 0);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: Update reader shows only when the reader has an update; progress, then ready again", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await page.waitForFunction(() => document.querySelector("#reg-reader")?.textContent.includes("Reader ready"));
+  await page.locator("#reg-reader").click();
+  assert.equal(await page.locator("#reg-reader-update").count(), 0);
+  await page.evaluate(() => window.__regEvent(JSON.stringify({ type: "reader", status: "connected", battery: 0.8, serial: "STRM26138003393", update: { version: "2.1", time: "2 to 5 minutes" } })));
+  assert.match(await page.locator("#reg-sheet").textContent(), /Takes 2 to 5 minutes/);
+  await page.screenshot({ animations: "disabled", path: `${OUT}48-reader-update-960.png` });
+  await page.locator("#reg-reader-update").click();
+  await page.waitForSelector("#reg-sheet .reg-progress");
+  await page.evaluate(() => window.__readerDone());
+  await page.waitForFunction(() => document.querySelector("#reg-reader")?.textContent.includes("Reader ready"));
+  assert.equal(await page.locator("#reg-reader-update").count(), 0, "gone once it's installed");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: a card still being checked can't be charged over, and the Stripe key can't change under it", async () => {
+  const { ctx, page, errors } = await withCashier(LAND, "Kay Keyhold");
+  await cardUp(page, "Kay Keyhold", 88);
+  // The app dies mid payment and Stripe can't be reached on the next open.
+  await page.evaluate(() => { localStorage.setItem("fake.noanswer", "1"); localStorage.setItem("fake.paid", JSON.stringify([window.__app.pi])); });
+  await page.reload(); await page.waitForSelector(".reg-item");
+  await openSettings(page);
+  await page.fill("#reg-key", "rk_test_another"); await page.locator("#reg-sheet button", { hasText: /^\S*\s*Save$/ }).last().click();
+  await page.waitForSelector("text=then change the key");
+  await page.locator("#reg-sheet button", { hasText: "Cancel" }).click();
+  await page.waitForFunction(() => document.querySelector("#reg-reader")?.textContent.includes("Reader ready"));
+  await page.locator(".reg-card").click();
+  await page.waitForSelector("text=An earlier card payment ($88) is still being checked");
+  assert.equal((await callsTo(page, "charge")).length, 0, "no second charge");
+  await page.evaluate(() => localStorage.removeItem("fake.noanswer"));
+  await page.locator("#reg-unsure-check").click();
+  await page.waitForSelector("#reg-sheet-h:has-text('Approved')");
+  await sent(page); assert.equal(await recorded(8800), 1);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: a receipt goes once at a time, a corrected address isn't lost, and another Stripe mode never uses it up", async () => {
+  const { ctx, page, errors } = await withCashier(LAND, "Rae Resend");
+  await page.evaluate(() => localStorage.setItem("fake.rcpt", "silent"));
+  await cardUp(page, "Rae Resend", 87);
+  await page.evaluate(() => window.__approve());
+  await page.locator(".reg-receipt").click();
+  await page.fill("#reg-receipt-mail", "first@example.com"); await page.locator("#reg-receipt-send").click();
+  await page.evaluate(() => { dispatchEvent(new Event("online")); dispatchEvent(new Event("online")); });
+  assert.equal((await callsTo(page, "emailReceipt")).length, 1, "not sent again while the first is on its way");
+  // A second address, then the answer to the first.
+  await page.evaluate(() => { const q = JSON.parse(localStorage.getItem("reg.rcptq")); q[0].email = "second@example.com"; localStorage.setItem("reg.rcptq", JSON.stringify(q)); localStorage.setItem("fake.rcpt", "ok"); window.__regEvent(JSON.stringify({ type: "receipt", sid: q[0].sid, ok: true })); });
+  await page.waitForFunction(() => !JSON.parse(localStorage.getItem("reg.rcptq")).length);
+  assert.deepEqual((await callsTo(page, "emailReceipt")).map((c) => c[3]), ["first@example.com", "second@example.com"]);
+  await page.evaluate(() => { localStorage.setItem("reg.rcptq", JSON.stringify([{ sid: "other", pi: "pi_other", email: "x@example.com", mode: "elsewhere live" }])); dispatchEvent(new Event("online")); });
+  assert.equal((await callsTo(page, "emailReceipt")).length, 2, "left for its own key");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test("399 Trees: a card charged after the tablet said no asks for a leader", async () => {
+  const { ctx, page, errors } = await tablet(LAND);
+  await page.waitForSelector(".reg-item");
+  await page.evaluate(() => window.__regEvent(JSON.stringify({ type: "offline", on: true, cap: 30000, total: 100000, count: 0, cents: 0, online: true, rows: [{ sid: "late1", cents: 8600, at: Date.now(), brand: "visa", last4: "4242", status: "paid", pi: "pi_late", late: true }] })));
+  await page.locator("#reg-trouble").click();
+  assert.match(await page.locator("#reg-sheet .reg-srow").textContent(), /\$86.*charged later.*refund this one/);
+  assert.deepEqual(errors, []);
+  await ctx.close();
 });
